@@ -3,9 +3,10 @@
 
 1. Destructive git is blocked for every caller.
 2. Mutating git is blocked for bossa's own agents except git-ops.
-3. The architect, as the main session, gets read-only Bash and must name an allowed
-   worker model (BOSSA_WORKER_MODELS, default haiku, sonnet, opus) on every Agent call,
-   unless CLAUDE_CODE_SUBAGENT_MODEL_FORCE is on: Claude Code then takes the choice away.
+3. The architect, as the main session, gets read-only Bash and must name a worker model
+   and effort that BOSSA_LEVEL (standard, high, max; default high) allows on every Agent
+   call. BOSSA_WORKER_MODELS replaces the level's model list. Effort is optional only
+   while BOSSA_LEVEL is unset. CLAUDE_CODE_SUBAGENT_MODEL_FORCE skips the model rule.
 
 Exit 0 allows, exit 2 blocks with the reason on stderr. Unreadable input fails open.
 
@@ -40,7 +41,14 @@ BARE_AGENTS = (
     "git-ops",
 )
 WORKER_MODELS_ENV = "BOSSA_WORKER_MODELS"
-DEFAULT_WORKER_MODELS = ("haiku", "sonnet", "opus")
+LEVEL_ENV = "BOSSA_LEVEL"
+DEFAULT_LEVEL = "high"
+# level -> (allowed worker models, allowed efforts)
+LEVELS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
+    "standard": (("haiku", "sonnet"), ("low", "medium", "high")),
+    DEFAULT_LEVEL: (("haiku", "sonnet", "opus"), ("low", "medium", "high", "xhigh")),
+    "max": (("haiku", "sonnet", "opus"), ("low", "medium", "high", "xhigh", "max")),
+}
 FORCE_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL_FORCE"
 FORCE_OFF_VALUES = ("", "0", "false", "no", "off")
 
@@ -86,7 +94,9 @@ ARCHITECT_BASH = re.compile(r"(?:git (?:status|diff|log|show|blame)|ls|pwd)(?: |
 
 BLOCK_DESTRUCTIVE = "force push, reset --hard, clean and --no-verify are never allowed."
 BLOCK_GIT_WRITE = "only git-ops may change git state. Report back so the architect can delegate it."
-BLOCK_MODEL = "name the worker's model on every Agent call, sized to the task: one of %s."
+BLOCK_LEVEL = "BOSSA_LEVEL is %r; it must be one of %s. Fix or unset it."
+BLOCK_MODEL = "level %s allows models %s and effort %s; name both on the Agent call."
+BLOCK_EFFORT = "level %s allows effort %s; name it on the Agent call."
 BLOCK_CHAINING = "one read-only command, no chaining or redirection."
 BLOCK_ARCHITECT_BASH = (
     "architect Bash is limited to git status, diff, log, show, blame, ls, pwd. "
@@ -121,10 +131,16 @@ def _host() -> str:
     return host if host in HOSTS else HOST_CLAUDE
 
 
-def _worker_models() -> Tuple[str, ...]:
-    """Return the allowed worker models: BOSSA_WORKER_MODELS when it names any, else the default."""
+def _level() -> Tuple[str, bool]:
+    """Return BOSSA_LEVEL stripped and lower-cased, and whether it was set explicitly."""
+    raw = os.environ.get(LEVEL_ENV, "").strip().lower()
+    return raw or DEFAULT_LEVEL, bool(raw)
+
+
+def _worker_models(level: str) -> Tuple[str, ...]:
+    """Return the allowed worker models: BOSSA_WORKER_MODELS when it names any, else the level's."""
     names = (name.strip().lower() for name in os.environ.get(WORKER_MODELS_ENV, "").split(","))
-    return tuple(name for name in names if name) or DEFAULT_WORKER_MODELS
+    return tuple(name for name in names if name) or LEVELS[level][0]
 
 
 def _model_forced() -> bool:
@@ -147,6 +163,21 @@ def _deny_json(host: str, reason: str) -> str:
             }
         )
     return ""
+
+
+def _check_spawn(tool_input: Dict) -> Optional[str]:
+    """Return the reason to block an architect Agent call that breaks the level, or None."""
+    level, explicit = _level()
+    if level not in LEVELS:
+        return BLOCK_LEVEL % (level, ", ".join(LEVELS))
+    models = _worker_models(level)
+    efforts = LEVELS[level][1]
+    if not _model_forced() and _text(tool_input, "model").strip().lower() not in models:
+        return BLOCK_MODEL % (level, ", ".join(models), ", ".join(efforts))
+    effort = _text(tool_input, "effort").strip().lower()
+    if (effort and effort not in efforts) or (not effort and explicit):
+        return BLOCK_EFFORT % (level, ", ".join(efforts))
+    return None
 
 
 def check(event: Dict, host: str = HOST_CLAUDE) -> Optional[str]:
@@ -173,10 +204,8 @@ def check(event: Dict, host: str = HOST_CLAUDE) -> Optional[str]:
         return None
 
     if tool == "Agent":
-        allowed = _worker_models()
-        if not _model_forced() and _text(tool_input, "model").strip().lower() not in allowed:
-            return BLOCK_MODEL % ", ".join(allowed)
-    elif tool == "Bash":
+        return _check_spawn(tool_input)
+    if tool == "Bash":
         if CHAINING.search(command):
             return BLOCK_CHAINING
         if not ARCHITECT_BASH.match(command):
@@ -302,6 +331,70 @@ def _selftest_cases() -> List[Tuple[str, str, int]]:
     ]
 
 
+def _level_cases() -> List[Tuple[str, Dict[str, str], str, str, int]]:
+    """Return (name, env, host, input, exit code) cases for BOSSA_LEVEL and its neighbours."""
+    architect = PLUGIN + ":architect"
+
+    def agent(**tool_input: object) -> str:
+        return json.dumps(
+            {"tool_name": "Agent", "agent_type": architect, "tool_input": tool_input}
+        )
+
+    def case(name: str, env: Dict[str, str], raw: str, expected: int, host: str = HOST_CLAUDE):
+        return name, env, host, raw, expected
+
+    unset: Dict[str, str] = {}
+    standard = {LEVEL_ENV: "standard"}
+    explicit_high = {LEVEL_ENV: "high"}
+    ceiling = {LEVEL_ENV: "max"}
+    bogus = {LEVEL_ENV: "standrad"}
+    listed = {LEVEL_ENV: "standard", WORKER_MODELS_ENV: "sonnet,fable"}
+    forced = {LEVEL_ENV: "standard", FORCE_MODEL_ENV: "1"}
+    return [
+        case("unset: sonnet, no effort", unset, agent(model="sonnet"), EXIT_ALLOW),
+        case("unset: opus xhigh", unset, agent(model="opus", effort="xhigh"), EXIT_ALLOW),
+        case("unset: sonnet max", unset, agent(model="sonnet", effort="max"), EXIT_BLOCK),
+        case("unset: padded HIGH", unset, agent(model="sonnet", effort=" HIGH "), EXIT_ALLOW),
+        case("unset: effort turbo", unset, agent(model="sonnet", effort="turbo"), EXIT_BLOCK),
+        case("unset: effort null", unset, agent(model="sonnet", effort=None), EXIT_ALLOW),
+        case("unset: effort number", unset, agent(model="sonnet", effort=5), EXIT_BLOCK),
+        case("unset: effort true", unset, agent(model="sonnet", effort=True), EXIT_BLOCK),
+        case("unset: effort list", unset, agent(model="sonnet", effort=["high"]), EXIT_BLOCK),
+        case("blank level is unset", {LEVEL_ENV: " "}, agent(model="sonnet"), EXIT_ALLOW),
+        case("standard: sonnet high", standard, agent(model="sonnet", effort="high"), EXIT_ALLOW),
+        case("standard: haiku low", standard, agent(model="haiku", effort="low"), EXIT_ALLOW),
+        case("standard: opus high", standard, agent(model="opus", effort="high"), EXIT_BLOCK),
+        case("standard: sonnet xhigh", standard, agent(model="sonnet", effort="xhigh"), EXIT_BLOCK),
+        case("standard: no effort", standard, agent(model="sonnet"), EXIT_BLOCK),
+        case("high set: opus xhigh", explicit_high, agent(model="opus", effort="xhigh"), EXIT_ALLOW),
+        case("high set: opus max", explicit_high, agent(model="opus", effort="max"), EXIT_BLOCK),
+        case("high set: no effort", explicit_high, agent(model="opus"), EXIT_BLOCK),
+        case("max: opus max", ceiling, agent(model="opus", effort="max"), EXIT_ALLOW),
+        case("max: fable max", ceiling, agent(model="fable", effort="max"), EXIT_BLOCK),
+        case("max: no effort", ceiling, agent(model="opus"), EXIT_BLOCK),
+        case(
+            "padded Standard", {LEVEL_ENV: " Standard "},
+            agent(model="opus", effort="high"), EXIT_BLOCK,
+        ),
+        case(
+            "padded Standard allows sonnet", {LEVEL_ENV: " Standard "},
+            agent(model="sonnet", effort="high"), EXIT_ALLOW,
+        ),
+        case("invalid level blocks", bogus, agent(model="sonnet", effort="high"), EXIT_BLOCK),
+        case("invalid level, worker", bogus, _call("Agent", PLUGIN + ":implementer"), EXIT_ALLOW),
+        case("invalid level, plain session", bogus, _call("Agent"), EXIT_ALLOW),
+        case("invalid level, subagent", bogus, _call("Agent", architect, "a1"), EXIT_ALLOW),
+        case("list: fable high", listed, agent(model="fable", effort="high"), EXIT_ALLOW),
+        case("list: haiku low", listed, agent(model="haiku", effort="low"), EXIT_BLOCK),
+        case("list: fable xhigh", listed, agent(model="fable", effort="xhigh"), EXIT_BLOCK),
+        case("forced: no model, high", forced, agent(effort="high"), EXIT_ALLOW),
+        case("forced: no model, no effort", forced, agent(), EXIT_BLOCK),
+        case("forced: no model, xhigh", forced, agent(effort="xhigh"), EXIT_BLOCK),
+        case("copilot standard omits both", standard, agent(), EXIT_ALLOW, HOST_COPILOT),
+        case("codex standard omits both", standard, agent(), EXIT_ALLOW, HOST_CODEX),
+    ]
+
+
 def _host_cases() -> List[Tuple[str, str, str, int, str]]:
     """Return (name, host, input, exit code, stdout) cases for the Copilot and Codex modes."""
     deny = "Blocked: " + BLOCK_DESTRUCTIVE
@@ -360,11 +453,22 @@ def selftest() -> int:
     failures = []
     saved_models = os.environ.pop(WORKER_MODELS_ENV, None)
     saved_force = os.environ.pop(FORCE_MODEL_ENV, None)
+    saved_level = os.environ.pop(LEVEL_ENV, None)
     cases = _selftest_cases()
     for name, raw, expected in cases:
         code, _, _ = evaluate(raw)
         if code != expected:
             failures.append("FAIL %s: want exit %d, got %d" % (name, expected, code))
+    level_cases = _level_cases()
+    for name, env, host, raw, expected in level_cases:
+        for variable in (LEVEL_ENV, WORKER_MODELS_ENV, FORCE_MODEL_ENV):
+            os.environ.pop(variable, None)
+        os.environ.update(env)
+        code, _, _ = evaluate(raw, host)
+        if code != expected:
+            failures.append("FAIL %s: want exit %d, got %d" % (name, expected, code))
+    for variable in (LEVEL_ENV, WORKER_MODELS_ENV, FORCE_MODEL_ENV):
+        os.environ.pop(variable, None)
     host_cases = _host_cases()
     for name, host, raw, expected, expected_stdout in host_cases:
         code, _, stdout = evaluate(raw, host)
@@ -406,10 +510,12 @@ def selftest() -> int:
     os.environ.pop(FORCE_MODEL_ENV, None)
     if saved_force is not None:
         os.environ[FORCE_MODEL_ENV] = saved_force
+    if saved_level is not None:
+        os.environ[LEVEL_ENV] = saved_level
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return EXIT_SELFTEST_FAILED
-    total = len(cases) + len(host_cases) + len(env_cases) + len(model_cases) + len(force_cases)
+    total = sum(map(len, (cases, level_cases, host_cases, env_cases, model_cases, force_cases)))
     print("bossa guard selftest: %d cases passed" % total)
     return EXIT_ALLOW
 

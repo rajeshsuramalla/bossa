@@ -36,32 +36,44 @@ name `architect` also works unless another agent has that name.
 1. The architect reads your request, asks about anything ambiguous, and has `scout` answer factual questions.
    git-ops creates the ticket branch.
 2. It splits the work into one-concern tasks and writes a spec for each, using the template below.
-   `implementer` builds routine tasks, `hard-implementer` the hard ones and anything the implementer failed
-   twice.
-3. `code-reviewer` checks every finished task against its spec, plus `security-reviewer` when the diff touches
-   a trust boundary. The architect decides which findings are valid and sends numbered corrections back.
-4. After review passes, git-ops commits the listed files, one commit per task. It pushes and opens a pull
-   request only when you ask. It never merges.
+   `implementer` builds routine tasks, `hard-implementer` the hard ones and anything handed up under the rule
+   in step 3.
+3. The task's size picks its workflow. Light work is not reviewed; the architect checks the worker's
+   acceptance output and changed files. Standard work goes to `code-reviewer`, which scores the diff 1 to 5.
+   Heavy work gets two or three reviewers in parallel. In any workflow `security-reviewer` joins when the diff
+   touches a trust boundary. The architect decides which findings are valid and sends numbered corrections
+   back; a score of 1 or 2, or a second round still at 3 or lower, goes to `hard-implementer`, and if
+   `hard-implementer` already had the task the architect stops and puts the findings to you.
+4. After the workflow passes, git-ops commits the listed files, one commit per task. It pushes and opens a
+   pull request only when you ask. It never merges.
 
 `/bossa:stats` reads Claude Code's transcripts and prints, for the latest five sessions, main-session tokens,
-worker tokens per agent type and the main session's share, each reply counted once. It claims no saving: with
-no run of the same ticket without bossa to compare against, a "% saved" would be invented. Cache reads
-dominate: read it as context carried, not cost.
+worker tokens per agent type and the main session's share, each reply counted once. The table also has `MAIN $`
+and `WORKERS $` columns and a cost on each worker row, and a `models:` line under it gives tokens and cost per
+model over the sessions shown. Cost is each reply's tokens at Anthropic API list prices as of 2026-12-09, held
+in a table in `hooks/stats.py`: input, 5-minute and 1-hour cache writes, cache reads and output are priced
+separately, Claude Haiku 5.5's higher prices for prompts over 100,000 tokens apply per request, and fast mode
+is doubled. Not counted: US-only routing, web search fees and any discount. A model missing from the table
+shows as `$?` and is left out of the sums. A subscription plan is not billed per token, so there the figure
+is a list-price equivalent, not a bill. It claims no saving: with no run of the same ticket without bossa to
+compare against, a "% saved" would be invented. Most of the tokens are cache reads, which bill at a
+fraction of the input price, so the token share and the cost share differ.
 
 ## Who does what
 
 | Agent | Job | Fallback model |
 | --- | --- | --- |
-| `architect` | Main session. Plans, specs, decides. Read-only Bash. | opus |
+| `architect` | Main session. Plans, specs, decides. Read-only Bash. | fable |
 | `scout` | Finds code, traces call paths, runs tests and builds, reads logs. | sonnet |
 | `implementer` | Routine specs: CRUD, wiring, tests, renames, simple fixes. | sonnet |
 | `hard-implementer` | Concurrency, caching, algorithms, contract changes, security-sensitive code. | opus |
-| `code-reviewer` | Reviews every finished diff before commit. | opus |
+| `code-reviewer` | Reviews every Standard or Heavy diff before commit and scores it 1 to 5. | opus |
 | `security-reviewer` | Reviews diffs that touch auth, input, queries, paths, secrets, crypto, dependencies. | opus |
 | `git-ops` | Every branch, stage, commit, push, pull request, rebase, tag. | sonnet |
 
 The architect names a model and an effort on every spawn, sized to the task; the column is what a worker runs
-on in a session without the architect.
+on in a session without the architect. The architect itself runs on `fable`; `/model` in the session changes
+its model.
 
 ## Spec template
 
@@ -91,10 +103,50 @@ the worker's name.
 | Standard | sonnet | medium for scout and git-ops, high for implementers and reviewers |
 | Heavy | opus | high, or xhigh for the implementation itself |
 
-- Reviewers are never Light, and run on at least the model that wrote the diff.
-- A failed round raises the next attempt one step: effort first, then model. The hand-off to
-  `hard-implementer` after two failed `implementer` rounds is Heavy.
-- Do not size a task up to be safe. Never `max` unless the user asks for it.
+- Reviewers are never Light. The first reviewer of a diff runs on at least the model that wrote it.
+- In a Critique the second `code-reviewer` runs on sonnet at high effort: beside an opus first reviewer, a
+  different model catches different mistakes.
+- `hard-implementer` under that hand-off runs on the Heavy row: the model and effort change, the workflow
+  does not.
+- Do not size a task up to be safe. `max` effort is allowed only at level `max`.
+
+`BOSSA_LEVEL` is your ceiling on what the architect may choose, set in the environment or in project settings
+`env`. Unset means `high`, and the architect may omit `effort`. Set explicitly, the guard also requires
+`effort` on every architect spawn, so an omitted effort does not fall back to the worker file's effort.
+
+| `BOSSA_LEVEL` | worker models | efforts |
+| --- | --- | --- |
+| `standard` | haiku, sonnet | low, medium, high |
+| `high` (default) | haiku, sonnet, opus | low, medium, high, xhigh |
+| `max` | haiku, sonnet, opus | low, medium, high, xhigh, max |
+
+## Workflows
+
+The size also picks the workflow, and the architect names it for each task in its report.
+
+| Size | Workflow | Steps |
+| --- | --- | --- |
+| Light | Single | One worker. No reviewer. |
+| Standard | Cascade | One worker, then `code-reviewer` scores the diff 1 to 5. |
+| Heavy | Critique | One worker, then two or three reviewers in parallel. |
+
+- Single: the worker's report must show the acceptance command and its result, and the architect confirms
+  that only the files the spec named changed. A failed check goes back to its worker once; a second failure,
+  an extra file or a diff in a `security-reviewer` trigger area turns the task into a Cascade.
+- Cascade: a 4 or 5 passes and a 3 goes back to the worker with numbered corrections. A 1 or 2, or a second
+  round still at 3 or lower, goes to `hard-implementer`; if `hard-implementer` already had the task, the
+  architect stops and puts the findings to you.
+- Critique: one `code-reviewer` checks the diff against the spec, a second hunts for what the first would
+  miss, and `security-reviewer` joins when a trigger area is touched. The lower score counts.
+
+The score: 5 nothing to fix, 4 only P2 or P3 findings, 3 one or more P1 blockers the author can fix, 2 a
+misread spec or a blocker that needs redesign, 1 a P0, the wrong approach or the goal not met. `scout` and
+`git-ops` work is always Single. The architect judges the findings first, and the score that counts is the one
+the valid findings earn; a valid blocker from any reviewer means 3 at best. A task handed up to
+`hard-implementer` keeps its workflow and is reviewed afresh with the earlier findings in hand. A low score
+that traces to the spec is the architect's to correct, so it is not handed up: it retries once on the
+corrected spec before the question goes to you. Light work is committed without a reviewer; the architect
+checks the worker's acceptance output and the list of changed files instead.
 
 ## The guard
 
@@ -109,9 +161,13 @@ unreadable input fails open.
   agentless sessions are not.
 - The architect as main session: one plain command that starts with `git status`, `git diff`, `git log`, `git
   show`, `git blame`, `ls` or `pwd`. No chaining, pipes, redirection or substitution.
-- The architect as main session: every Agent call must name a `model` of haiku, sonnet or opus (case and
-  surrounding spaces ignored); a missing, empty or other value, including a full model id, is blocked.
-  `BOSSA_WORKER_MODELS`, comma-separated aliases, replaces that list; a blank value keeps the default.
+- The architect as main session: every Agent call must name a `model` and an `effort` that `BOSSA_LEVEL` allows
+  (case and surrounding spaces ignored): `standard` is haiku and sonnet up to `high`, `high` adds opus and
+  `xhigh`, `max` adds `max` effort. A missing, empty or other model, including a full model id, is blocked,
+  and so is an effort above the level or, when `BOSSA_LEVEL` is set, a missing one. A `BOSSA_LEVEL` that is
+  not one of the three names blocks every architect Agent call, so a typo never loosens the ceiling.
+  `BOSSA_WORKER_MODELS`, comma-separated aliases, replaces the level's model list only; a blank value keeps
+  the level's list.
 - `BOSSA_HOST=copilot` or `codex` (set by those hosts' hook files): payloads name no agent, so only the first
   rule applies, to every Bash call, and a block also prints the host's deny JSON.
 
@@ -144,8 +200,9 @@ through the scoped allowlist and the guard block a piped Bash call; `/bossa:stat
 validated or fed stdin: the companion installs (`caveman@bossa`, `ponytail@bossa`) and the SubagentStart hook.
 Only `--selftest` covers worker git blocks, `git-ops` and reviewer spawns, and a bare `architect` agent type.
 The Copilot and Codex files were validated structurally only (JSON, TOML and frontmatter parse, guard
-selftest); copilot and codex were never run. Per-task model selection is covered by
-`architect_guard.py --selftest` only; no live architect session was run with it.
+selftest); copilot and codex were never run. Per-task model selection and the `BOSSA_LEVEL` rules are covered
+by `architect_guard.py --selftest` only; no live architect session was run with them. No live architect
+session has run the workflows either, and the cost figures are covered by the stats selftest only.
 
 ## Pairing with caveman and ponytail
 
@@ -167,12 +224,17 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   `CLAUDE_CODE_SUBAGENT_MODEL`, the main session's model. Before Claude Code v2.1.251 that variable
   overrode the first two, so with it set, per-task models need v2.1.251 or later.
 - `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` (v2.1.257 or later) puts every worker on one model and takes the
-  per-call choice away; the guard then stops asking for a model.
+  per-call choice away; the guard then stops asking for a model, but still checks `effort`.
 - The per-call `model` takes an alias, not a full model id or `inherit`, so `BOSSA_WORKER_MODELS` holds
   aliases.
 - Per-call `effort` needs Claude Code v2.1.292 or later. It overrides the agent file's `effort`;
-  `CLAUDE_CODE_EFFORT_LEVEL` overrides both. The guard does not require it, so older versions keep working;
-  when the architect omits it, the agent file's `effort` applies.
+  `CLAUDE_CODE_EFFORT_LEVEL` overrides both. An explicitly set `BOSSA_LEVEL` requires it, so it needs that
+  version too. Without `BOSSA_LEVEL` the guard checks `effort` only when the architect passes it, and an
+  omitted one falls back to the worker file's `effort`, which can be higher than the architect would have
+  chosen.
+- Workflows are instructions in the architect's prompt; the guard does not enforce them. They do not depend
+  on `BOSSA_LEVEL`, which caps models and effort only.
+- The `/bossa:stats` price table is a snapshot of list prices and needs a hand update when they change.
 - `code-reviewer` keeps `memory: project`, stored per project under `.claude/agent-memory/`. Nothing carries
   over between projects.
 - Plugin agents ignore `permissionMode`, `hooks` and `mcpServers`, so the guard hook is the only enforcement.

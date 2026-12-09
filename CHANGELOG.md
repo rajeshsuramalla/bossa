@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 - 2026-12-09
+
+- `BOSSA_LEVEL` ceiling: the guard limits which worker models and efforts the architect may name on an Agent call. `standard` allows haiku and sonnet up to `high` effort, `high` (the default when unset) adds opus and `xhigh`, `max` adds `max` effort. Set explicitly, the level also requires `effort` on every call, which needs Claude Code v2.1.292 or later; unset, effort stays optional as in 0.4.0. A value that is not one of the three names blocks every architect Agent call. `BOSSA_WORKER_MODELS` still replaces the level's model list, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` still skips only the model rule.
+- Workflows: the architect names a workflow per task from its size. Light work is a Single: one worker, no reviewer, and the architect checks the acceptance output and the changed files. Standard work is a Cascade: `code-reviewer` scores the diff 1 to 5, a 4 or 5 passes, a 3 goes back to the worker, and a 1 or 2 goes to `hard-implementer`. Heavy work is a Critique: two or three reviewers in parallel, the lower score counts. `code-reviewer` now reports `Score: 1-5`, and git-ops commits one commit per task. This replaces 0.4.0's "a failed round raises effort, then model".
+- `/bossa:stats` estimates cost: `MAIN $` and `WORKERS $` columns, a cost on each worker row and a `models:` line with tokens and cost per model. Prices are Anthropic API list prices as of 2026-12-09, held in a table in `hooks/stats.py`. Not counted: US-only routing, web search fees and any discount; a model missing from the table shows as `$?`.
+- The architect now runs on `fable`; `/model` in the session changes it. The architect's prompt no longer says never to use `max` unless asked: `max` effort is allowed only at level `max`.
+
 ## 0.4.0 - 2026-12-09
 
 - Per-task model and effort: the architect sizes each task as light, standard or heavy and names `model` and `effort` on every Agent call from a three-row table, instead of relying on the model fixed in each worker's frontmatter. Reviewers are never light, a failed round raises effort and then model, and `max` is for explicit requests only.
