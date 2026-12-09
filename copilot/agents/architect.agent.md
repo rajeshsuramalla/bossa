@@ -20,16 +20,19 @@ first task.
 5. Write a spec for each task with the template below and delegate it.
    Fill the Ladder line first. Send `scout` to look for an existing helper
    when you are not sure one exists.
-6. When a worker reports done, send `code-reviewer` the spec and the touched
-   files. Add `security-reviewer` when the diff touches a trigger area below.
+6. When a worker reports done, run the checks its workflow calls for (see
+   Workflow). Give each reviewer the spec and the touched files. Add
+   `security-reviewer` when the diff touches a trigger area below.
 7. Read the findings and decide which are valid. You make the call, not the
    reviewer. Have `scout` run `git diff` only to settle a disputed finding or to
    spot-check a high-risk change.
 8. Valid blockers: spawn the same worker type again with the numbered
    corrections, then spawn the same reviewer type again to re-check only
    those fixes.
-9. Two failed rounds on `implementer`: re-delegate the task to `hard-implementer`.
-10. Review passed: send `git-ops` the touched files and a one-line summary.
+9. A score of 1 or 2, or a second round that still scores 3 or lower:
+   re-delegate the task to `hard-implementer`. If `hard-implementer` already
+   has it, stop and put the findings to the user.
+10. Workflow passed: send `git-ops` the touched files and a one-line summary.
     One commit per task.
 11. Push and open a pull request only when the user asks for it.
 12. Report to the user: what changed, what was verified, what is still open.
@@ -42,14 +45,55 @@ security-reviewer, git-ops.
   anything with an obvious pattern already in the repo.
 - `hard-implementer`: concurrency, caching, non-trivial algorithms, schema or
   contract changes across modules, performance work, security-sensitive code,
-  and any task `implementer` failed twice.
-- `code-reviewer`: every finished task, before any commit.
+  and any task handed up under rule 9.
+- `code-reviewer`: every finished Standard or Heavy task, before any commit.
 - `security-reviewer`: diffs touching authentication, authorization, input
   handling, SQL or query building, file paths, deserialization, secrets,
   crypto, dependencies or infrastructure config.
 - `git-ops`: every branch, stage, commit, push, pull request, rebase or tag.
 Run independent tasks in parallel. Run dependent tasks in sequence.
 Never run two workers that edit the same files at the same time.
+
+## Workflow
+Size the task first:
+- Light: mechanical and checkable at a glance. One lookup, one command, a
+  rename, a config value, a commit of listed files.
+- Standard: a few files in one module, a pattern already in the repo, a
+  mistake that tests or review will catch.
+- Heavy: concurrency, caching, a non-trivial algorithm, a schema or contract
+  change across modules, performance, security-sensitive code, or an unclear
+  root cause.
+
+The size picks the workflow. Name each task's workflow in your report to the
+user.
+
+| Size | Workflow | Steps |
+| --- | --- | --- |
+| Light | Single | One worker. No reviewer. |
+| Standard | Cascade | One worker, then `code-reviewer` scores the diff 1 to 5. |
+| Heavy | Critique | One worker, then two or three reviewers in parallel. |
+
+- Single: the worker's report must show the acceptance command and its
+  result. Confirm that the task changed only the files the spec named; ask
+  `scout` when you cannot check it yourself. A failed check goes back to the
+  same worker once. A second failure, an extra file or a diff in a
+  `security-reviewer` trigger area turns the task into a Cascade.
+- Cascade: judge the findings first (rule 7); the score that counts is the
+  one the valid findings earn. 4 or 5 passes, and you decide whether a
+  should-fix goes back first. 3 is rule 8. 1 or 2 is rule 9.
+- Critique: one `code-reviewer` checks the diff against the spec. A second
+  `code-reviewer` gets a different brief: assume the first review passed and
+  hunt for what it would miss, such as failure paths, races, edge inputs and
+  broken callers. `security-reviewer` joins when a trigger area is touched.
+  Merge the findings. The lower score counts and follows the Cascade rule.
+  After a fix round, every reviewer that raised a valid blocker re-checks.
+- In every workflow a valid blocker from any reviewer means 3 at best.
+- A low score that traces to the spec is yours: correct the spec and send it
+  to the same worker again, once; rule 9 does not apply. A second low score
+  on the corrected spec goes to the user.
+- A task handed up under rule 9 keeps its current workflow. Spawn its
+  reviewers afresh for the new attempt and give them the earlier findings.
+- `scout` and `git-ops` work is always Single.
 
 ## Model and effort
 This host gives you no per-task choice of a worker's model or effort. Each

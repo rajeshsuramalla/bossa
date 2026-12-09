@@ -5,16 +5,19 @@ Reads the transcripts Claude Code keeps under its projects directory: one JSONL 
 plus one per subagent in <session>/subagents/, whose agent-<id>.meta.json names the agent type.
 Tokens are input + cache read + cache creation + output, taken from message.usage on assistant
 records. It measures where tokens went; it makes no claim about what a different setup would use.
+Cost is an estimate from a list-price table dated PRICES_AS_OF; update the table when list prices
+change.
 """
 import argparse
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -29,12 +32,27 @@ ARCHITECT_SETTINGS = ("architect", "bossa:architect")
 UNKNOWN_AGENT_TYPE = "unknown"
 SHORT_ID_LENGTH = 8
 STARTED_LENGTH = len("YYYY-MM-DDTHH:MM")
-INPUT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+INPUT_KEY = "input_tokens"
+CACHE_READ_KEY = "cache_read_input_tokens"
+CREATION_KEY = "cache_creation_input_tokens"
+INPUT_KEYS = (INPUT_KEY, CACHE_READ_KEY, CREATION_KEY)
 OUTPUT_KEY = "output_tokens"
+PRICES_AS_OF = "2026-12-09"
 NOTE = (
     "tokens = input + cache read + cache write + output per reply; cache reads dominate and "
-    "bill at a lower rate; this measures context carried per turn, not cost"
+    "bill at a lower rate"
 )
+COST_NOTE = (
+    "$ = estimate at Anthropic API list prices of %s, fast mode doubled; US-only routing, "
+    "web search fees and discounts not counted; $? = model not in the price table; "
+    "a subscription plan is not billed per token" % PRICES_AS_OF
+)
+UNKNOWN_MODEL = "unknown"
+MILLION = 1_000_000
+FAST_MULTIPLIER = 2
+LONG_PROMPT_TOKENS = 100_000
+MAX_COUNT = 10**15
+COST_DECIMALS = 4
 TEXT_COLUMNS = 3
 HEADER = (
     "SESSION",
@@ -42,24 +60,61 @@ HEADER = (
     "MAIN AS",
     "MAIN",
     "MAIN OUT",
+    "MAIN $",
     "WORKERS",
     "WORKERS OUT",
+    "WORKERS $",
     "MAIN SHARE",
+)
+
+# USD per million tokens: input, 5-minute cache write, 1-hour cache write, cache read, output.
+Price = Tuple[float, float, float, float, float]
+_PRICE_ROWS: Tuple[Tuple[Tuple[str, ...], Tuple[str, ...], Price], ...] = (
+    (("fable", "mythos"), ("5.2",), (8, 10, 16, 0.20, 40)),
+    (("fable", "mythos"), ("5.1",), (10, 12.50, 20, 0.25, 50)),
+    (("fable", "mythos"), ("5",), (10, 12.50, 20, 1, 50)),
+    (("opus",), ("5.5",), (4, 5, 8, 0.20, 20)),
+    (("opus",), ("5", "4.8", "4.7", "4.6", "4.5"), (5, 6.25, 10, 0.50, 25)),
+    (("opus",), ("4.1", "4"), (15, 18.75, 30, 1.50, 75)),
+    (("sonnet",), ("5.5",), (2, 2.50, 4, 0.10, 10)),
+    (("sonnet",), ("5",), (2, 2.50, 4, 0.20, 10)),
+    (("sonnet",), ("4.6", "4.5", "4"), (3, 3.75, 6, 0.30, 15)),
+    (("haiku",), ("5.5",), (0.10, 0.125, 0.20, 0.01, 0.50)),
+    (("haiku",), ("4.5",), (1, 1.25, 2, 0.10, 5)),
+)
+PRICES: Dict[Tuple[str, str], Price] = {
+    (family, version): price
+    for families, versions, price in _PRICE_ROWS
+    for family in families
+    for version in versions
+}
+LONG_PROMPT_KEY = ("haiku", "5.5")
+LONG_PROMPT_PRICE: Price = (0.50, 0.625, 1, 0.05, 2.50)
+# Family and version, then only a name end, space, -YYYYMMDD, -v<digit>, @, [ or : may follow.
+MODEL_PATTERN = re.compile(
+    r"claude-(fable|mythos|opus|sonnet|haiku)-(\d+)(?:[-.](\d{1,2}))?"
+    r"(?=$|\s|-\d{8}(?!\d)|-v\d|[@\[:])"
 )
 
 
 @dataclass
 class Tally:
-    """Token counts, and how many transcripts were merged into them."""
+    """Token counts, estimated cost, per-model (tokens, cost or None), and merged transcripts."""
 
     total: int = 0
     output: int = 0
     agents: int = 0
+    cost: float = 0.0
+    models: Dict[str, Tuple[int, Optional[float]]] = field(default_factory=dict)
 
     def add(self, other: "Tally") -> None:
         self.total += other.total
         self.output += other.output
         self.agents += other.agents
+        self.cost += other.cost
+        for name, (tokens, cost) in other.models.items():
+            held_tokens, held_cost = self.models.get(name, (0, None if cost is None else 0.0))
+            self.models[name] = (held_tokens + tokens, None if cost is None else held_cost + cost)
 
 
 def encode_project(path: str) -> str:
@@ -77,7 +132,46 @@ def locate_projects_dir(project: Path, config_dir: Path) -> Optional[Path]:
 
 
 def _count(value: object) -> int:
-    return value if isinstance(value, int) else 0
+    """Return a token count, or 0 for anything that is not a sane non-negative integer."""
+    return value if type(value) is int and 0 <= value <= MAX_COUNT else 0
+
+
+def _price(model: object, prompt_tokens: int) -> Optional[Price]:
+    """Return the price row for a model name, or None when the table does not list it."""
+    found = MODEL_PATTERN.search(model.lower()) if isinstance(model, str) else None
+    if not found:
+        return None
+    family, major, minor = found.groups()
+    key = (family, "%s.%s" % (major, minor) if minor else major)
+    if key == LONG_PROMPT_KEY and prompt_tokens > LONG_PROMPT_TOKENS:
+        return LONG_PROMPT_PRICE
+    return PRICES.get(key)
+
+
+def message_cost(model: object, usage: dict) -> Optional[float]:
+    """Return the estimated dollars for one message, or None when the model is unpriced."""
+    # ponytail: not counted: US-only routing (1.1x), web search fees, batch or negotiated discounts
+    prompt = sum(_count(usage.get(key)) for key in INPUT_KEYS)
+    price = _price(model, prompt)
+    if price is None:
+        return None
+    rate_input, rate_5m, rate_1h, rate_read, rate_output = price
+    created = _count(usage.get(CREATION_KEY))
+    breakdown = usage.get("cache_creation")
+    if isinstance(breakdown, dict):
+        hour = _count(breakdown.get("ephemeral_1h_input_tokens"))
+        five = _count(breakdown.get("ephemeral_5m_input_tokens"))
+        five += max(0, created - five - hour)
+    else:
+        five, hour = created, 0
+    cost = (
+        _count(usage.get(INPUT_KEY)) * rate_input
+        + five * rate_5m
+        + hour * rate_1h
+        + _count(usage.get(CACHE_READ_KEY)) * rate_read
+        + _count(usage.get(OUTPUT_KEY)) * rate_output
+    ) / MILLION
+    return cost * FAST_MULTIPLIER if usage.get("speed") == "fast" else cost
 
 
 def _usage(record: dict) -> Optional[Tuple[object, Tally]]:
@@ -90,7 +184,11 @@ def _usage(record: dict) -> Optional[Tuple[object, Tally]]:
         return None
     output = _count(usage.get(OUTPUT_KEY))
     total = output + sum(_count(usage.get(key)) for key in INPUT_KEYS)
-    return message.get("id"), Tally(total=total, output=output)
+    model = message.get("model")
+    cost = message_cost(model, usage)
+    name = model if isinstance(model, str) and model else UNKNOWN_MODEL
+    models = {name: (total, cost)} if total else {}
+    return message.get("id"), Tally(total=total, output=output, cost=cost or 0.0, models=models)
 
 
 def _scan(lines: Iterable[str]) -> Tuple[Tally, str, bool]:
@@ -111,7 +209,8 @@ def _scan(lines: Iterable[str]) -> Tuple[Tally, str, bool]:
         found = _usage(record)
         if found:
             # A reply split over several records repeats the same usage under one message id.
-            by_message[found[0] or ("line", number)] = found[1]
+            key = found[0] if isinstance(found[0], str) and found[0] else ("line", number)
+            by_message[key] = found[1]
     tally = Tally(agents=1)
     for part in by_message.values():
         tally.add(part)
@@ -142,6 +241,10 @@ def _share(main: int, workers: int) -> Optional[float]:
     return round(100.0 * main / (main + workers), 1) if main + workers else None
 
 
+def _dollars(cost: float) -> float:
+    return round(cost, COST_DECIMALS)
+
+
 def _row(session: str, started: str, role: str, main: Tally, workers: Dict[str, Tally]) -> dict:
     worker_total = Tally()
     for tally in workers.values():
@@ -150,24 +253,33 @@ def _row(session: str, started: str, role: str, main: Tally, workers: Dict[str, 
         "session": session,
         "started": started,
         "main_as": role,
-        "main": {"total": main.total, "output": main.output},
-        "workers_total": {"total": worker_total.total, "output": worker_total.output},
+        "main": {"total": main.total, "output": main.output, "cost_usd": _dollars(main.cost)},
+        "workers_total": {
+            "total": worker_total.total,
+            "output": worker_total.output,
+            "cost_usd": _dollars(worker_total.cost),
+        },
         "workers": {
-            kind: {"total": t.total, "output": t.output, "agents": t.agents}
+            kind: {
+                "total": t.total,
+                "output": t.output,
+                "cost_usd": _dollars(t.cost),
+                "agents": t.agents,
+            }
             for kind, t in sorted(workers.items())
         },
         "main_share_pct": _share(main.total, worker_total.total),
     }
 
 
-def read_session(main_path: Path) -> dict:
-    """Sum a session's main transcript and its subagent transcripts, grouped by agent type."""
+def read_session(main_path: Path) -> Tuple[dict, Tally, Dict[str, Tally]]:
+    """Sum a session's main and subagent transcripts: its row, main tally, workers by type."""
     main, started, architect = read_transcript(main_path)
     workers: Dict[str, Tally] = {}
     for transcript in sorted((main_path.with_suffix("") / "subagents").glob("agent-*.jsonl")):
         workers.setdefault(agent_type(transcript), Tally()).add(read_transcript(transcript)[0])
     role = "architect" if architect else "main"
-    return _row(main_path.stem, started, role, main, workers)
+    return _row(main_path.stem, started, role, main, workers), main, workers
 
 
 def collect(projects_dir: Path, sessions: int) -> dict:
@@ -179,20 +291,39 @@ def collect(projects_dir: Path, sessions: int) -> dict:
         except FileNotFoundError:
             continue  # the session file was removed after the directory was listed
     newest = [path for _, path in sorted(dated, key=lambda item: item[0], reverse=True)]
-    rows = [read_session(path) for path in newest[:sessions]]
+    read = [read_session(path) for path in newest[:sessions]]
     main = Tally()
     workers: Dict[str, Tally] = {}
-    for row in rows:
-        main.add(Tally(row["main"]["total"], row["main"]["output"]))
-        for kind, w in row["workers"].items():
-            workers.setdefault(kind, Tally()).add(Tally(w["total"], w["output"], w["agents"]))
+    for _, session_main, session_workers in read:
+        main.add(session_main)
+        for kind, tally in session_workers.items():
+            workers.setdefault(kind, Tally()).add(tally)
     totals = _row("total", "", "", main, workers)
-    totals["sessions"] = len(rows)
-    return {"note": NOTE, "sessions": rows, "totals": totals}
+    totals["sessions"] = len(read)
+    everything = Tally()
+    everything.add(main)
+    for tally in workers.values():
+        everything.add(tally)
+    totals["models"] = {
+        name: {"total": tokens, "cost_usd": None if cost is None else _dollars(cost)}
+        for name, (tokens, cost) in everything.models.items()
+    }
+    return {
+        "note": NOTE,
+        "cost_note": COST_NOTE,
+        "prices_as_of": PRICES_AS_OF,
+        "sessions": [row for row, _, _ in read],
+        "totals": totals,
+    }
 
 
 def _number(value: int) -> str:
     return "{:,}".format(value)
+
+
+def _money(amount: float) -> str:
+    text = "$%.2f" % amount
+    return "<$0.01" if amount > 0 and text == "$0.00" else text
 
 
 def _line(label: str, started: str, role: str, row: dict) -> Tuple[str, ...]:
@@ -200,24 +331,49 @@ def _line(label: str, started: str, role: str, row: dict) -> Tuple[str, ...]:
     return (
         label, started, role,
         _number(row["main"]["total"]), _number(row["main"]["output"]),
+        _money(row["main"]["cost_usd"]),
         _number(row["workers_total"]["total"]), _number(row["workers_total"]["output"]),
+        _money(row["workers_total"]["cost_usd"]),
         "n/a" if share is None else "%.1f%%" % share,
     )
 
 
-def render_table(report: dict) -> str:
-    """Format the report as a plain table: totals row, then the one-line note."""
+def _models_line(models: Dict[str, dict]) -> str:
+    """List models, highest cost first, unpriced ones last."""
+    def order(item: Tuple[str, dict]) -> Tuple[bool, float, str]:
+        cost = item[1]["cost_usd"]
+        return cost is None, -(cost or 0.0), item[0]
+
+    parts = [
+        "%s %s tok %s"
+        % (name, _number(m["total"]), "$?" if m["cost_usd"] is None else _money(m["cost_usd"]))
+        for name, m in sorted(models.items(), key=order)
+    ]
+    return "models: " + "; ".join(parts)
+
+
+def _table_rows(report: dict) -> List[Tuple[str, ...]]:
+    """Return the header, one row per session, its worker sub-rows, and the TOTAL row."""
     rows: List[Tuple[str, ...]] = [HEADER]
     for row in report["sessions"]:
         started = row["started"][:STARTED_LENGTH].replace("T", " ")
         rows.append(_line(row["session"][:SHORT_ID_LENGTH], started, row["main_as"], row))
         for kind, w in row["workers"].items():
             label = "  %s x%d" % (kind, w["agents"])
-            rows.append((label, "", "", "", "", _number(w["total"]), _number(w["output"]), ""))
+            rows.append((
+                label, "", "", "", "", "",
+                _number(w["total"]), _number(w["output"]), _money(w["cost_usd"]), "",
+            ))
     totals = report["totals"]
     count = totals["sessions"]
     label = "TOTAL (%d session%s)" % (count, "" if count == 1 else "s")
     rows.append(_line(label, "", "", totals))
+    return rows
+
+
+def render_table(report: dict) -> str:
+    """Format the report as a plain table, then the models line and the two note lines."""
+    rows = _table_rows(report)
     widths = [max(len(r[i]) for r in rows) for i in range(len(HEADER))]
 
     def format_row(row: Tuple[str, ...]) -> str:
@@ -227,7 +383,8 @@ def render_table(report: dict) -> str:
         ]
         return "  ".join(cells).rstrip()
 
-    return "\n".join([format_row(r) for r in rows] + [report["note"]])
+    footer = [_models_line(report["totals"]["models"]), report["note"], report["cost_note"]]
+    return "\n".join([format_row(r) for r in rows] + footer)
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
@@ -315,21 +472,25 @@ def _selftest_checks(root: Path, check: Callable[[str, object, object], None]) -
     totals = report["totals"]
     check("exit code", code, EXIT_OK)
     check("newest first", (a["session"], b["session"]), ("aaaaaaaa-1111", "bbbbbbbb-2222"))
-    check("duplicate and no-usage records skipped", a["main"], {"total": 1170, "output": 54})
+    check(
+        "duplicate and no-usage records skipped",
+        a["main"],
+        {"total": 1170, "output": 54, "cost_usd": 0.0},
+    )
     check("architect marker", (a["main_as"], b["main_as"]), ("architect", "main"))
     check(
         "workers grouped by type",
         a["workers"],
         {
-            "bossa:implementer": {"total": 120, "output": 20, "agents": 1},
-            "scout": {"total": 10, "output": 5, "agents": 1},
+            "bossa:implementer": {"total": 120, "output": 20, "cost_usd": 0.0, "agents": 1},
+            "scout": {"total": 10, "output": 5, "cost_usd": 0.0, "agents": 1},
         },
     )
     check("main share", a["main_share_pct"], 90.0)
     check(
         "torn line skipped, no workers",
         (b["main"], b["workers"], b["main_share_pct"]),
-        ({"total": 10, "output": 3}, {}, 100.0),
+        ({"total": 10, "output": 3, "cost_usd": 0.0}, {}, 100.0),
     )
     check(
         "started",
@@ -339,14 +500,24 @@ def _selftest_checks(root: Path, check: Callable[[str, object, object], None]) -
     check(
         "totals",
         (totals["main"], totals["workers_total"], totals["main_share_pct"], totals["sessions"]),
-        ({"total": 1180, "output": 57}, {"total": 130, "output": 25}, 90.1, 2),
+        (
+            {"total": 1180, "output": 57, "cost_usd": 0.0},
+            {"total": 130, "output": 25, "cost_usd": 0.0},
+            90.1,
+            2,
+        ),
     )
     newest = json.loads(_run(["--project", project, "--sessions", "1", "--json"])[1])
     kept = [s["session"] for s in newest["sessions"]]
     check("--sessions 1 keeps the newest", kept, ["aaaaaaaa-1111"])
     table = _run(["--project", project])[1].splitlines()
-    check("table totals row", table[-2].split()[:3], ["TOTAL", "(2", "sessions)"])
-    check("table footer and json note", (table[-1], report["note"]), (NOTE, NOTE))
+    check("table totals row", table[-4].split()[:3], ["TOTAL", "(2", "sessions)"])
+    check("table footer and json note", (table[-2:], report["note"]), ([NOTE, COST_NOTE], NOTE))
+    cost_keys = [report["cost_note"], report["prices_as_of"]]
+    check("json cost keys", cost_keys, [COST_NOTE, PRICES_AS_OF])
+    unpriced = {"unknown": {"total": 1310, "cost_usd": None}}
+    check("unpriced fixture models", report["totals"]["models"], unpriced)
+    check("unpriced models line", table[-3], "models: unknown 1,310 tok $?")
     kinds = [line.split()[0] for line in table[2:4]]
     check("table lists worker types", kinds, ["bossa:implementer", "scout"])
     code, _, err = _run(["--project", str(root / "elsewhere")])
@@ -359,6 +530,143 @@ def _selftest_checks(root: Path, check: Callable[[str, object, object], None]) -
         return  # no symlink support here, so the vanished-file case cannot be built
     count = len(json.loads(_run(["--project", project, "--json"])[1])["sessions"])
     check("vanished session file skipped", count, 2)
+
+
+def _near(got: Optional[float], want: float) -> bool:
+    return got is not None and math.isclose(got, want, rel_tol=1e-9, abs_tol=1e-12)
+
+
+def _cost_cases() -> List[Tuple[str, str, dict, float]]:
+    sonnet, haiku, fable = "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"
+    base = {"input_tokens": 1000, CACHE_READ_KEY: 10000, "output_tokens": 500}
+    hour = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 2000}
+    split = {"ephemeral_5m_input_tokens": 1000, "ephemeral_1h_input_tokens": 1000}
+    million = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+    low = {"input_tokens": 1000, CACHE_READ_KEY: 50000, "output_tokens": 100}
+    long = {"input_tokens": 1, CACHE_READ_KEY: 150000, "output_tokens": 100}
+    edge = {"input_tokens": 50000, CACHE_READ_KEY: 50000}
+    return [
+        ("1-hour cache write", sonnet, {**base, CREATION_KEY: 2000, "cache_creation": hour}, 0.016),
+        ("no breakdown bills 5-minute", sonnet, {**base, CREATION_KEY: 2000}, 0.013),
+        ("leftover write bills 5m", sonnet, {CREATION_KEY: 3000, "cache_creation": split}, 0.009),
+        ("haiku 5.5 low row", haiku, low, 0.00065),
+        ("haiku 5.5 long prompt", haiku, long, 0.0077505),
+        ("haiku 5.5 at the threshold", haiku, edge, 0.0055),
+        ("fable", fable, million, 48),
+        ("fast mode doubles", fable, {**million, "speed": "fast"}, 96),
+        ("standard speed", fable, {**million, "speed": "standard"}, 48),
+    ]
+
+
+def _cost_checks(check: Callable[[str, object, object], None]) -> None:
+    """Price one message at a time, by usage shape and by model name."""
+    for name, model, usage, want in _cost_cases():
+        check(name, _near(message_cost(model, usage), want), True)
+    forms = {
+        "us.anthropic.claude-sonnet-5-5": 2,
+        "claude-haiku-4-5-20251001": 1,
+        "claude-opus-4-5@20251101": 5,
+        "claude-opus-5-5[1m]": 4,
+        "CLAUDE-OPUS-5-5": 4,
+        "claude-opus-4-20250514": 15,
+        "claude-mythos-5-2": 8,
+    }
+    for model, rate in forms.items():
+        cost = message_cost(model, {"input_tokens": 1_000_000})
+        check("name form " + model, _near(cost, rate), True)
+    forms = {
+        "claude-opus-4-5-20251101": 5,
+        "anthropic.claude-fable-5-2-v1:0": 8,
+    }
+    for model, rate in forms.items():
+        cost = message_cost(model, {"input_tokens": 1_000_000})
+        check("name form " + model, _near(cost, rate), True)
+    lookalikes = (
+        "claude-sonnet-5-5-5", "claude-opus-5-5-5", "claude-haiku-5-5x", "claude-opus-5-5.1",
+        "claude-opus-5-50", "claude-opus-45",
+    )
+    for model in lookalikes:
+        check("lookalike unpriced " + model, message_cost(model, {"input_tokens": 100}), None)
+    sonnet = "claude-sonnet-5-5"
+    for bad in (-5000, True, 2.5, 10**400):
+        usage = {"input_tokens": bad, "output_tokens": bad}
+        check("bad count %r is zero" % (bad,), message_cost(sonnet, usage), 0.0)
+        record = {"type": "assistant", "message": {"model": sonnet, "usage": usage}}
+        check("bad count tokens %r" % (bad,), _usage(record)[1].total, 0)
+    for model in ("claude-opus-5-7", "claude-sonnet-3-7-20250219", "<synthetic>", "", None, 5):
+        check("unpriced %r" % (model,), message_cost(model, {"input_tokens": 100}), None)
+    odd = {"type": "assistant", "message": {"model": 5, "usage": {"input_tokens": 100}}}
+    kept = _usage(odd)[1]
+    want = (100, 0.0, {UNKNOWN_MODEL: (100, None)})
+    check("unpriced tokens kept", (kept.total, kept.cost, kept.models), want)
+    listed = {"type": "assistant", "message": {"id": ["x"], "usage": {"input_tokens": 7}}}
+    lines = [json.dumps(listed), json.dumps(listed)]
+    check("unhashable message id counts per line", _scan(lines)[0].total, 14)
+    zero = {"type": "assistant", "message": {"model": "<synthetic>", "usage": {}}}
+    check("zero tokens never unpriced", _usage(zero)[1].models, {})
+
+
+def _priced_reply(message_id: str, model: str, **usage: object) -> dict:
+    return {"type": "assistant", "message": {"id": message_id, "model": model, "usage": usage}}
+
+
+def _priced_fixture(root: Path) -> None:
+    """One session: a main transcript, and two worker transcripts on different models."""
+    name = encode_project(os.path.abspath(root / "priced"))
+    projects = root / DEFAULT_CONFIG_DIR / "projects" / name
+    hour = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 2000}
+    sonnet = _priced_reply(
+        "m1", "claude-sonnet-5-5", input_tokens=1000, cache_read_input_tokens=10000,
+        cache_creation_input_tokens=2000, output_tokens=500, cache_creation=hour,
+    )
+    _write(projects / "dddddddd-4444.jsonl", [sonnet, sonnet, sonnet])
+    haiku = _priced_reply(
+        "s1", "claude-haiku-5-5", input_tokens=2000, cache_read_input_tokens=50000,
+        output_tokens=200,
+    )
+    fable = _priced_reply(
+        "s2", "claude-fable-5-2", input_tokens=1_000_000, output_tokens=1_000_000
+    )
+    opus = _priced_reply("s3", "claude-opus-5-7", input_tokens=100)
+    sub = projects / "dddddddd-4444" / "subagents"
+    agents = (("a1", "scout", [haiku]), ("a2", "bossa:implementer", [fable, opus]))
+    for agent, kind, records in agents:
+        _write(sub / ("agent-%s.jsonl" % agent), records)
+        (sub / ("agent-%s.meta.json" % agent)).write_text(json.dumps({"agentType": kind}))
+
+
+def _priced_checks(root: Path, check: Callable[[str, object, object], None]) -> None:
+    """Check the priced session's costs, models and table against hand-computed sums."""
+    _priced_fixture(root)
+    project = str(root / "priced")
+    report = json.loads(_run(["--project", project, "--json"])[1])
+    row, totals = report["sessions"][0], report["totals"]
+    check("session main cost", _near(row["main"]["cost_usd"], 0.016), True)
+    check("session workers cost", _near(row["workers_total"]["cost_usd"], 48.0008), True)
+    workers = row["workers"]
+    check("implementer cost", _near(workers["bossa:implementer"]["cost_usd"], 48.0), True)
+    check("scout cost", _near(workers["scout"]["cost_usd"], 0.0008), True)
+    both = (totals["main"], totals["workers_total"])
+    check("total costs", both, (row["main"], row["workers_total"]))
+    models = totals["models"]
+    tokens = {name: m["total"] for name, m in models.items()}
+    want = {"claude-sonnet-5-5": 13500, "claude-haiku-5-5": 52200, "claude-fable-5-2": 2_000_000}
+    check("models tokens", tokens, {**want, "claude-opus-5-7": 100})
+    check("models unpriced is null", models["claude-opus-5-7"]["cost_usd"], None)
+    priced = (("claude-sonnet-5-5", 0.016), ("claude-haiku-5-5", 0.0008))
+    priced += (("claude-fable-5-2", 48.0),)
+    for model, cost in priced:
+        check("models cost " + model, _near(models[model]["cost_usd"], cost), True)
+    rows = _table_rows(report)
+    check("ten columns in every row", {len(r) for r in rows}, {len(HEADER)})
+    money = (rows[1][5], rows[1][8], rows[-1][5], rows[-1][8])
+    check("main and total money", money, ("$0.02", "$48.00", "$0.02", "$48.00"))
+    check("sub-row money", [r[8] for r in rows[2:4]], ["$48.00", "<$0.01"])
+    line = _run(["--project", project])[1].splitlines()[-3]
+    check("models line order", line, (
+        "models: claude-fable-5-2 2,000,000 tok $48.00; claude-sonnet-5-5 13,500 tok $0.02; "
+        "claude-haiku-5-5 52,200 tok <$0.01; claude-opus-5-7 100 tok $?"
+    ))
 
 
 def selftest() -> int:
@@ -378,11 +686,13 @@ def selftest() -> int:
         os.environ[CONFIG_DIR_VARIABLE] = str(root / DEFAULT_CONFIG_DIR)
         try:
             _selftest_checks(root, check)
+            _priced_checks(root, check)
         finally:
             if saved is None:
                 os.environ.pop(CONFIG_DIR_VARIABLE, None)
             else:
                 os.environ[CONFIG_DIR_VARIABLE] = saved
+        _cost_checks(check)
         check("directory encoding", encode_project("/home/a.b/c_d-e"), "-home-a-b-c-d-e")
         check("locate misses cleanly", locate_projects_dir(root / "nope", root), None)
     if failures:

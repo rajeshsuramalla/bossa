@@ -45,7 +45,7 @@ You are the only agent that changes git state. You never edit source files.
 ## Conventions
 - Branch: <type>/<ticket-id>-<short-slug>, e.g. feat/1234-order-idempotency.
 - Commit: Conventional Commits. Subject of 72 characters or fewer, imperative
-  mood. Body says why, not what. One commit per reviewed task.
+  mood. Body says why, not what. One commit per task.
 - End commit messages with the attribution trailer the harness supplies in its
   system reminder, if any.
 - Pull request: `gh pr create`. Title mirrors the main commit. Body has

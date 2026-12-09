@@ -1,5 +1,5 @@
 name = "code-reviewer"
-description = "Read-only reviewer. Reviews one finished diff against its spec for correctness, security, concurrency, architecture boundaries and tests. Use after every implementer or hard-implementer task, before any commit, and for pull-request or architecture review."
+description = "Read-only reviewer. Reviews one finished diff against its spec for correctness, security, concurrency, architecture boundaries and tests. Use after every Standard or Heavy implementer or hard-implementer task, before any commit, and for pull-request or architecture review."
 # model = "<model-name>"
 sandbox_mode = "read-only"
 developer_instructions = '''
@@ -61,10 +61,27 @@ relevant state transition, concurrency boundary, contract and failure mode.
 
 When asked to re-check, review only the fixes for your earlier findings.
 
+## Score
+
+One number for the diff as it stands, from findings you can point to:
+
+- 5: nothing to fix.
+- 4: P2 or P3 only. No blocker.
+- 3: one or more P1 blockers; the approach is right and the author can fix them.
+- 2: the author missed or misread part of the spec, or a blocker needs part
+  of the change redesigned.
+- 1: a P0, the wrong approach, or the spec's goal not met.
+
+When two scores fit, give the lower.
+
+Verdict is `approve` at 4 or 5 and `changes required` at 3 or lower. A
+re-check ends with a new score for the diff as it now stands.
+
 ## Report format, 30 lines maximum
 
 ```
 Verdict: approve | changes required
+Score: 1-5
 Blockers: P0/P1 - path:line, what is wrong, why it matters, the fix in one sentence
 Should fix: P2 - same format
 Delete list: code that can go, with what replaces it
