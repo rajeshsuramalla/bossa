@@ -1,6 +1,6 @@
 {
   "name": "bossa",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Architect agent that designs, delegates and decides; scout, implementer, hard-implementer, code-reviewer, security-reviewer and git-ops agents do the work. A hook blocks destructive git.",
   "author": {
     "name": "Rajesh Suramalla"

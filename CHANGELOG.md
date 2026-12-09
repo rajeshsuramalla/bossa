@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 - 2026-12-09
+
+- Per-task model and effort: the architect sizes each task as light, standard or heavy and names `model` and `effort` on every Agent call from a three-row table, instead of relying on the model fixed in each worker's frontmatter. Reviewers are never light, a failed round raises effort and then model, and `max` is for explicit requests only.
+- Guard: an architect Agent call must name a `model` from an allowed list (haiku, sonnet, opus by default, replaced by `BOSSA_WORKER_MODELS`); a missing or other value is blocked. This replaces the rule that forbade `opus`, and the guard skips the check when `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` is on. Effort is asked for by the prompt, not enforced, so older Claude Code versions keep working.
+- Worker frontmatter models are now only the fallback for sessions without the architect. The Copilot and Codex architect copies carry a short note instead of the section, since those hosts cannot choose a model per call.
+
 ## 0.3.0 - 2026-10-01
 
 - Copilot CLI plugin: `copilot plugin install bossa@bossa` brings the architect and the six workers as `.agent.md` files, generated from the Claude agents so the prompt text has one source, plus the destructive-git guard. The Copilot architect has read and search tools only.

@@ -21,7 +21,9 @@ and ponytail entries track their upstream repos; bossa does not pin them.
 To try it from a local checkout: `claude --plugin-dir ./bossa`. The hooks and `/bossa:stats` need `python3`,
 `python` or `py -3` (3.8+), and on Windows Git Bash: hooks cannot run under PowerShell alone. git-ops uses
 `git` and `gh`. Auto-update is off for third-party marketplaces: run `/plugin marketplace update bossa` then
-`claude plugin update bossa@bossa`, or turn it on under `/plugin` -> Marketplaces. A release is a `version`
+`claude plugin update bossa@bossa`, or turn it on under `/plugin` -> Marketplaces. Per-task models need
+Claude Code v2.1.251 or later when `CLAUDE_CODE_SUBAGENT_MODEL` is set, and per-task effort needs
+v2.1.292. A release is a `version`
 bump in each manifest; `hooks/check_hosts.py --selftest` fails when the three disagree.
 
 A plugin may ship a `settings.json` that sets `"agent"`, but bossa does not: that would make every session an
@@ -48,7 +50,7 @@ dominate: read it as context carried, not cost.
 
 ## Who does what
 
-| Agent | Job | Model |
+| Agent | Job | Fallback model |
 | --- | --- | --- |
 | `architect` | Main session. Plans, specs, decides. Read-only Bash. | opus |
 | `scout` | Finds code, traces call paths, runs tests and builds, reads logs. | sonnet |
@@ -57,6 +59,9 @@ dominate: read it as context carried, not cost.
 | `code-reviewer` | Reviews every finished diff before commit. | opus |
 | `security-reviewer` | Reviews diffs that touch auth, input, queries, paths, secrets, crypto, dependencies. | opus |
 | `git-ops` | Every branch, stage, commit, push, pull request, rebase, tag. | sonnet |
+
+The architect names a model and an effort on every spawn, sized to the task; the column is what a worker runs
+on in a session without the architect.
 
 ## Spec template
 
@@ -67,6 +72,29 @@ symbols to read first, with paths), Changes (numbered, each naming the file and 
 dependency unless the Ladder line names it), Acceptance (commands and the expected result, naming one case
 that passes on HEAD and must still pass) and Out of scope. The exact template is in `agents/architect.md`; the
 Ladder line pairs with ponytail.
+
+## Model and effort per task
+
+The architect sizes each task, then names `model` and `effort` on the Agent call, from the task and not from
+the worker's name.
+
+- Light: mechanical and checkable at a glance, such as one lookup, one command, a rename, a config value or a
+  commit of listed files.
+- Standard: a few files in one module, a pattern already in the repo, a mistake that tests or review will
+  catch.
+- Heavy: concurrency, caching, a non-trivial algorithm, a schema or contract change across modules,
+  performance, security-sensitive code, or an unclear root cause.
+
+| Size | model | effort |
+| --- | --- | --- |
+| Light | haiku | low |
+| Standard | sonnet | medium for scout and git-ops, high for implementers and reviewers |
+| Heavy | opus | high, or xhigh for the implementation itself |
+
+- Reviewers are never Light, and run on at least the model that wrote the diff.
+- A failed round raises the next attempt one step: effort first, then model. The hand-off to
+  `hard-implementer` after two failed `implementer` rounds is Heavy.
+- Do not size a task up to be safe. Never `max` unless the user asks for it.
 
 ## The guard
 
@@ -81,7 +109,9 @@ unreadable input fails open.
   agentless sessions are not.
 - The architect as main session: one plain command that starts with `git status`, `git diff`, `git log`, `git
   show`, `git blame`, `ls` or `pwd`. No chaining, pipes, redirection or substitution.
-- The architect cannot upgrade a worker to opus on an Agent call.
+- The architect as main session: every Agent call must name a `model` of haiku, sonnet or opus (case and
+  surrounding spaces ignored); a missing, empty or other value, including a full model id, is blocked.
+  `BOSSA_WORKER_MODELS`, comma-separated aliases, replaces that list; a blank value keeps the default.
 - `BOSSA_HOST=copilot` or `codex` (set by those hosts' hook files): payloads name no agent, so only the first
   rule applies, to every Bash call, and a block also prints the host's deny JSON.
 
@@ -114,7 +144,8 @@ through the scoped allowlist and the guard block a piped Bash call; `/bossa:stat
 validated or fed stdin: the companion installs (`caveman@bossa`, `ponytail@bossa`) and the SubagentStart hook.
 Only `--selftest` covers worker git blocks, `git-ops` and reviewer spawns, and a bare `architect` agent type.
 The Copilot and Codex files were validated structurally only (JSON, TOML and frontmatter parse, guard
-selftest); copilot and codex were never run.
+selftest); copilot and codex were never run. Per-task model selection is covered by
+`architect_guard.py --selftest` only; no live architect session was run with it.
 
 ## Pairing with caveman and ponytail
 
@@ -131,7 +162,17 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
 ## Limits
 
 - A plugin cannot ship `env` or most settings; set `CLAUDE_CODE_SUBAGENT_MODEL` in your project settings.
-  bossa workers pin their own `model`, which outranks it, so it only affects other subagents.
+  bossa workers pin their own `model`, which outranks it, so it only affects other subagents. A subagent's
+  model is the first of: the `model` the architect passes on the Agent call, the `model` in the agent file,
+  `CLAUDE_CODE_SUBAGENT_MODEL`, the main session's model. Before Claude Code v2.1.251 that variable
+  overrode the first two, so with it set, per-task models need v2.1.251 or later.
+- `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` (v2.1.257 or later) puts every worker on one model and takes the
+  per-call choice away; the guard then stops asking for a model.
+- The per-call `model` takes an alias, not a full model id or `inherit`, so `BOSSA_WORKER_MODELS` holds
+  aliases.
+- Per-call `effort` needs Claude Code v2.1.292 or later. It overrides the agent file's `effort`;
+  `CLAUDE_CODE_EFFORT_LEVEL` overrides both. The guard does not require it, so older versions keep working;
+  when the architect omits it, the agent file's `effort` applies.
 - `code-reviewer` keeps `memory: project`, stored per project under `.claude/agent-memory/`. Nothing carries
   over between projects.
 - Plugin agents ignore `permissionMode`, `hooks` and `mcpServers`, so the guard hook is the only enforcement.
@@ -141,7 +182,8 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
 - `git commit -n` (short form of `--no-verify`) is not caught; the long form is.
 - `BOSSA_WORKER_STYLE=0` in your environment or `env` turns off the worker hook.
 - `/bossa:stats` reads the session's current directory: run it at the project root.
-- Copilot and Codex agents pin no model or `effort`; use the host's own setting. The Copilot architect has no
+- Copilot and Codex agents pin no model or `effort`; use the host's own setting. Those hosts get no per-task
+  model choice: their architect copies carry a note in place of the section. The Copilot architect has no
   shell, so `git status`, `git diff` and `git log` go through `scout`. A non-zero hook exit denies Copilot's
   shell call, so a missing Python blocks every shell command there.
 
