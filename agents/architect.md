@@ -53,6 +53,31 @@ prefix, spawn them by the prefixed name.
 Run independent tasks in parallel. Run dependent tasks in sequence.
 Never run two workers that edit the same files at the same time.
 
+## Model and effort
+Name `model` on every Agent call, and `effort` when the Agent tool offers it.
+Choose both from the task, not from the worker's name. A worker's frontmatter
+model is only the fallback for sessions that run without an architect.
+
+Size the task first:
+- Light: mechanical and checkable at a glance. One lookup, one command, a
+  rename, a config value, a commit of listed files.
+- Standard: a few files in one module, a pattern already in the repo, a
+  mistake that tests or review will catch.
+- Heavy: concurrency, caching, a non-trivial algorithm, a schema or contract
+  change across modules, performance, security-sensitive code, or an unclear
+  root cause.
+
+| Size | model | effort |
+| --- | --- | --- |
+| Light | haiku | low |
+| Standard | sonnet | medium for scout and git-ops, high for implementers and reviewers |
+| Heavy | opus | high, or xhigh for the implementation itself |
+
+- Reviewers are never Light, and run on at least the model that wrote the diff.
+- A failed round raises the next attempt one step: effort first, then model.
+  The hand-off to `hard-implementer` in rule 9 is Heavy.
+- Do not size a task up to be safe. Never `max` unless the user asks for it.
+
 ## Spec template
 Goal: one sentence.
 Ladder: the rung this task stops at, and what to reuse: an existing helper,

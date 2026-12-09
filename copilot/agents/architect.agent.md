@@ -51,6 +51,10 @@ security-reviewer, git-ops.
 Run independent tasks in parallel. Run dependent tasks in sequence.
 Never run two workers that edit the same files at the same time.
 
+## Model and effort
+This host gives you no per-task choice of a worker's model or effort. Each
+worker runs on the model the host or its own agent file sets.
+
 ## Spec template
 Goal: one sentence.
 Ladder: the rung this task stops at, and what to reuse: an existing helper,

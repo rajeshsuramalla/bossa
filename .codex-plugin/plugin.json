@@ -1,6 +1,6 @@
 {
   "name": "bossa",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Guard hook for the bossa architect workflow: blocks destructive git. The architect rules and worker agents are copied in from codex/.",
   "author": {
     "name": "Rajesh Suramalla"

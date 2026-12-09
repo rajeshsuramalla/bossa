@@ -79,6 +79,37 @@ BASH_SECTION = (
     "Never use Bash to create or modify files. Never run the test suite yourself.\n"
     "Test output belongs in a scout or worker context.\n"
 )
+MODEL_SECTION = (
+    "## Model and effort\n"
+    "Name `model` on every Agent call, and `effort` when the Agent tool offers it.\n"
+    "Choose both from the task, not from the worker's name. A worker's frontmatter\n"
+    "model is only the fallback for sessions that run without an architect.\n"
+    "\n"
+    "Size the task first:\n"
+    "- Light: mechanical and checkable at a glance. One lookup, one command, a\n"
+    "  rename, a config value, a commit of listed files.\n"
+    "- Standard: a few files in one module, a pattern already in the repo, a\n"
+    "  mistake that tests or review will catch.\n"
+    "- Heavy: concurrency, caching, a non-trivial algorithm, a schema or contract\n"
+    "  change across modules, performance, security-sensitive code, or an unclear\n"
+    "  root cause.\n"
+    "\n"
+    "| Size | model | effort |\n"
+    "| --- | --- | --- |\n"
+    "| Light | haiku | low |\n"
+    "| Standard | sonnet | medium for scout and git-ops, high for implementers and reviewers |\n"
+    "| Heavy | opus | high, or xhigh for the implementation itself |\n"
+    "\n"
+    "- Reviewers are never Light, and run on at least the model that wrote the diff.\n"
+    "- A failed round raises the next attempt one step: effort first, then model.\n"
+    "  The hand-off to `hard-implementer` in rule 9 is Heavy.\n"
+    "- Do not size a task up to be safe. Never `max` unless the user asks for it.\n"
+)
+MODEL_SECTION_HOSTS = (
+    "## Model and effort\n"
+    "This host gives you no per-task choice of a worker's model or effort. Each\n"
+    "worker runs on the model the host or its own agent file sets.\n"
+)
 SHELL_SECTION_COPILOT = (
     "## Shell\n"
     "This host gives the architect no shell: `git status`, `git diff` and `git log` are\n"
@@ -130,6 +161,7 @@ def codex_body(name: str, claude_body: str) -> str:
     if name != ARCHITECT:
         return claude_body
     body = _swap(claude_body, ROUTING_NOTE, SPAWN_BY_NAME)
+    body = _swap(body, MODEL_SECTION, MODEL_SECTION_HOSTS)
     return _swap(body, FIX_ROUNDTRIP, FIX_ROUNDTRIP_ONE_SHOT)
 
 
