@@ -2,8 +2,9 @@
 
 bossa is a Claude Code plugin that runs your main session as an architect: it designs, delegates and decides,
 and never writes code or changes git state. Six worker subagents do the work, and git-ops owns every branch,
-commit and pull request. The saving is the architect's context, not the model tier: it only ever reads specs
-and review findings, while the workers read the files and run the tests. A PreToolUse hook enforces the
+commit and pull request. The saving is the architect's context, not the model tier: it mostly reads specs
+and review findings, does small lookups itself, and leaves the wide searches, long output and test runs to
+the workers. A PreToolUse hook enforces the
 boundary, not the prompt. Copilot CLI and Codex CLI ports are under "Other hosts".
 
 ## Install
@@ -33,17 +34,18 @@ name `architect` also works unless another agent has that name.
 
 ## How a ticket flows
 
-1. The architect reads your request, asks about anything ambiguous, and has `scout` answer factual questions.
-   git-ops creates the ticket branch.
+1. The architect reads your request, asks about anything ambiguous, and answers small factual questions
+   itself; `scout` takes the wide searches and the long output. git-ops creates the ticket branch.
 2. It splits the work into one-concern tasks and writes a spec for each, using the template below.
    `implementer` builds routine tasks, `hard-implementer` the hard ones and anything handed up under the rule
    in step 3.
 3. The task's size picks its workflow. Light work is not reviewed; the architect checks the worker's
    acceptance output and changed files. Standard work goes to `code-reviewer`, which scores the diff 1 to 5.
-   Heavy work gets two or three reviewers in parallel. In any workflow `security-reviewer` joins when the diff
-   touches a trust boundary. The architect decides which findings are valid and sends numbered corrections
-   back; a score of 1 or 2, or a second round still at 3 or lower, goes to `hard-implementer`, and if
-   `hard-implementer` already had the task the architect stops and puts the findings to you.
+   Heavy work gets `code-reviewer` plus a second reviewer for each risk the architect can name. In any workflow
+   `security-reviewer` joins when the diff touches a trust boundary. The architect decides which findings are
+   valid and sends numbered corrections back; a score of 1 or 2, or a second round still at 3 or lower, goes
+   to `hard-implementer`, and if `hard-implementer` already had the task the architect stops and puts the
+   findings to you.
 4. After the workflow passes, git-ops commits the listed files, one commit per task. It pushes and opens a
    pull request only when you ask. It never merges.
 
@@ -90,8 +92,8 @@ Ladder line pairs with ponytail.
 The architect sizes each task, then names `model` and `effort` on the Agent call, from the task and not from
 the worker's name.
 
-- Light: mechanical and checkable at a glance, such as one lookup, one command, a rename, a config value or a
-  commit of listed files.
+- Light: mechanical and checkable at a glance, such as one command, a rename, a config value or a commit
+  of listed files.
 - Standard: a few files in one module, a pattern already in the repo, a mistake that tests or review will
   catch.
 - Heavy: concurrency, caching, a non-trivial algorithm, a schema or contract change across modules,
@@ -103,16 +105,16 @@ the worker's name.
 | Standard | sonnet | medium for scout and git-ops, high for implementers and reviewers |
 | Heavy | opus | high, or xhigh for the implementation itself |
 
-- Reviewers are never Light. The first reviewer of a diff runs on at least the model that wrote it.
-- In a Critique the second `code-reviewer` runs on sonnet at high effort: beside an opus first reviewer, a
-  different model catches different mistakes.
+- Reviewers are never Light, and run on at least the model that wrote the diff.
 - `hard-implementer` under that hand-off runs on the Heavy row: the model and effort change, the workflow
   does not.
 - Do not size a task up to be safe. `max` effort is allowed only at level `max`.
 
 `BOSSA_LEVEL` is your ceiling on what the architect may choose, set in the environment or in project settings
 `env`. Unset means `high`, and the architect may omit `effort`. Set explicitly, the guard also requires
-`effort` on every architect spawn, so an omitted effort does not fall back to the worker file's effort.
+`effort` on every architect spawn, so an omitted effort does not fall back to the worker file's effort. When
+the guard blocks a choice, its message names the active level and what it allows, and the architect plans
+every later spawn within it.
 
 | `BOSSA_LEVEL` | worker models | efforts |
 | --- | --- | --- |
@@ -128,7 +130,7 @@ The size also picks the workflow, and the architect names it for each task in it
 | --- | --- | --- |
 | Light | Single | One worker. No reviewer. |
 | Standard | Cascade | One worker, then `code-reviewer` scores the diff 1 to 5. |
-| Heavy | Critique | One worker, then two or three reviewers in parallel. |
+| Heavy | Critique | One worker, then `code-reviewer`, joined by a reviewer per named risk. |
 
 - Single: the worker's report must show the acceptance command and its result, and the architect confirms
   that only the files the spec named changed. A failed check goes back to its worker once; a second failure,
@@ -136,17 +138,21 @@ The size also picks the workflow, and the architect names it for each task in it
 - Cascade: a 4 or 5 passes and a 3 goes back to the worker with numbered corrections. A 1 or 2, or a second
   round still at 3 or lower, goes to `hard-implementer`; if `hard-implementer` already had the task, the
   architect stops and puts the findings to you.
-- Critique: one `code-reviewer` checks the diff against the spec, a second hunts for what the first would
-  miss, and `security-reviewer` joins when a trigger area is touched. The lower score counts.
+- Critique: `code-reviewer` checks the diff against the spec, and `security-reviewer` joins when a trigger
+  area is touched. A second `code-reviewer` is added only for a risk the architect can name that one review
+  may not settle, such as a race, a migration or a changed contract, and is briefed on that risk alone. They
+  run in parallel and the lower score counts.
 
-The score: 5 nothing to fix, 4 only P2 or P3 findings, 3 one or more P1 blockers the author can fix, 2 a
-misread spec or a blocker that needs redesign, 1 a P0, the wrong approach or the goal not met. `scout` and
-`git-ops` work is always Single. The architect judges the findings first, and the score that counts is the one
-the valid findings earn; a valid blocker from any reviewer means 3 at best. A task handed up to
-`hard-implementer` keeps its workflow and is reviewed afresh with the earlier findings in hand. A low score
-that traces to the spec is the architect's to correct, so it is not handed up: it retries once on the
-corrected spec before the question goes to you. Light work is committed without a reviewer; the architect
-checks the worker's acceptance output and the list of changed files instead.
+A reviewer that cannot do the review returns `blocked` with no score and says what is missing; the architect
+supplies it and sends the work again once, and a second `blocked` goes to you. `scout` does the same with a
+`Blocked:` line and the exact error. The score: 5 nothing to fix, 4 only P2 or P3 findings, 3 one or more P1
+blockers the author can fix, 2 a misread spec or a blocker that needs redesign, 1 a P0, the wrong approach or
+the goal not met. `scout` and `git-ops` work is always Single. The architect judges the findings first, and
+the score that counts is the one the valid findings earn; a valid blocker from any reviewer means 3 at best. A
+task handed up to `hard-implementer` keeps its workflow and is reviewed afresh with the earlier findings in
+hand. A low score that traces to the spec is the architect's to correct, so it is not handed up: it retries
+once on the corrected spec before the question goes to you. Light work is committed without a reviewer; the
+architect checks the worker's acceptance output and the list of changed files instead.
 
 ## The guard
 
@@ -202,11 +208,14 @@ Only `--selftest` covers worker git blocks, `git-ops` and reviewer spawns, and a
 The Copilot and Codex files were validated structurally only (JSON, TOML and frontmatter parse, guard
 selftest); copilot and codex were never run. Per-task model selection and the `BOSSA_LEVEL` rules are covered
 by `architect_guard.py --selftest` only; no live architect session was run with them. No live architect
-session has run the workflows either, and the cost figures are covered by the stats selftest only.
+session has run the workflows either, and the cost figures are covered by the stats selftest only. The 0.5.1
+prompt, hook text and guard message changes are covered by the selftests only; no live run.
 
 ## Pairing with caveman and ponytail
 
-bossa ships its own worker report hook (workers only), so caveman only styles the main session. ponytail
+bossa ships its own worker report hook (workers only): it tells each worker who reads its report and to use
+the report format in its own instructions, with the result first and no narration or file dumps. It does not
+ask for a clipped style. caveman therefore only styles the main session. ponytail
 injects its full rules into every subagent unless `PONYTAIL_SUBAGENT_MATCHER` is set in project settings
 `env`, e.g. `implementer|hard-implementer` (unanchored, so it matches `bossa:implementer`).
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""SubagentStart hook for the bossa plugin: tell worker subagents to report tersely.
+"""SubagentStart hook for the bossa plugin: tell worker subagents who reads their report.
 
-Injects the report-style rules as additionalContext into bossa's workers (agent_type starting
+Injects the report rules as additionalContext into bossa's workers (agent_type starting
 with "bossa:" or one of the bare worker names). The architect never gets them. Set
 BOSSA_WORKER_STYLE=0 to turn the hook off. Unreadable input fails open: nothing is injected.
 """
@@ -28,15 +28,11 @@ DISABLE_VARIABLE = "BOSSA_WORKER_STYLE"
 DISABLED_VALUE = "0"
 
 RULES = (
-    "WORKER REPORT STYLE ACTIVE. Your final report and every message to the coordinator "
-    "lead with the status (done, partial or blocked), then list the files changed with one "
-    "phrase each, the behaviour changed and preserved, the tests run with their exact "
-    "results, remaining risks, and questions for the coordinator. Be terse: drop articles, "
-    "filler, pleasantries and hedging; fragments are fine; one idea per sentence; no "
-    "tool-call narration. Keep code, paths, identifiers, commands, numbers, test summary "
-    "lines and error strings exact. Never drop not, no, only or except. Do not paste code "
-    "or file dumps into the report unless asked. Prose you write into files (code comments, "
-    "docstrings, commit messages, docs) stays normal English."
+    "Your report goes to a lead who has not seen your tool calls or the files you read. Use "
+    "the report format in your own instructions. Put the result first, then what the lead "
+    "must act on. Keep paths, identifiers, commands, numbers, test summary lines and error "
+    "strings exact. Be brief by leaving out what the lead does not need (narration, "
+    "pleasantries, code and file dumps), not by clipping sentences."
 )
 
 
