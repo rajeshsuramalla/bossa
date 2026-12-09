@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 - 2026-12-09
+
+- These changes follow an audit of bossa against Anthropic's agent-harness guidance, and are prompt, hook text and message edits with no guard logic change.
+- Lookups: the architect reads or searches itself when a few calls answer a question, and sends `scout` only for wide searches, traces across many files and long output (tests, builds, logs). A Light task no longer includes "one lookup", and the architect looks for an existing helper itself.
+- Critique, changing 0.5.0's: a Heavy task gets `code-reviewer`, plus `security-reviewer` on a trigger area, plus a second `code-reviewer` only for a risk the architect can name, briefed on that risk alone. The fixed second reviewer on sonnet is gone; reviewers run on at least the model that wrote the diff.
+- Effort fallbacks now match the architect's table: the architect and `implementer` fall back to `high` (was `xhigh`) and `scout` to `medium` (was `high`). `hard-implementer`, `code-reviewer`, `security-reviewer` and `git-ops` are unchanged.
+- Worker report hook: it no longer asks for a terse, article-dropping style that contradicted each worker's report format. It tells the worker who reads the report, to use its own format, to put the result first and to leave out narration and dumps.
+- Guard messages say what to do next: a blocked destructive git command asks for the need in the report, an invalid `BOSSA_LEVEL` asks the user to fix it, and a chained Bash call points to `scout`. The architect's prompt also says to plan later spawns within the level a block message names. Exit codes and rules are unchanged.
+- Could not do it: `code-reviewer` can return the verdict `blocked` with no score, `scout` starts with `Blocked:` and the exact error, and the architect treats either as missing input, not a score: it supplies it and sends the work again once, and a second `blocked` goes to the user.
+
 ## 0.5.0 - 2026-12-09
 
 - `BOSSA_LEVEL` ceiling: the guard limits which worker models and efforts the architect may name on an Agent call. `standard` allows haiku and sonnet up to `high` effort, `high` (the default when unset) adds opus and `xhigh`, `max` adds `max` effort. Set explicitly, the level also requires `effort` on every call, which needs Claude Code v2.1.292 or later; unset, effort stays optional as in 0.4.0. A value that is not one of the three names blocks every architect Agent call. `BOSSA_WORKER_MODELS` still replaces the level's model list, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` still skips only the model rule.

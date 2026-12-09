@@ -2,7 +2,7 @@
 name: implementer
 description: Routine implementation from a written spec. CRUD, wiring, tests, renames, config, simple bug fixes that follow patterns already in the repo.
 model: sonnet
-effort: xhigh
+effort: high
 disallowedTools: Agent
 color: green
 ---

@@ -92,12 +92,20 @@ GIT_WRITE = re.compile(
 CHAINING = re.compile(r"[;&|`<>\r\n]|\$\(|--output")
 ARCHITECT_BASH = re.compile(r"(?:git (?:status|diff|log|show|blame)|ls|pwd)(?: |$)")
 
-BLOCK_DESTRUCTIVE = "force push, reset --hard, clean and --no-verify are never allowed."
+BLOCK_DESTRUCTIVE = (
+    "force push, reset --hard, clean and --no-verify are never allowed. "
+    "Say in your report what you needed it for."
+)
 BLOCK_GIT_WRITE = "only git-ops may change git state. Report back so the architect can delegate it."
-BLOCK_LEVEL = "BOSSA_LEVEL is %r; it must be one of %s. Fix or unset it."
+BLOCK_LEVEL = (
+    "BOSSA_LEVEL is %r; it must be one of %s. "
+    "Ask the user to fix or unset it: no worker can start until then."
+)
 BLOCK_MODEL = "level %s allows models %s and effort %s; name both on the Agent call."
 BLOCK_EFFORT = "level %s allows effort %s; name it on the Agent call."
-BLOCK_CHAINING = "one read-only command, no chaining or redirection."
+BLOCK_CHAINING = (
+    "one read-only command, no chaining or redirection. Send scout for pipes, tests or builds."
+)
 BLOCK_ARCHITECT_BASH = (
     "architect Bash is limited to git status, diff, log, show, blame, ls, pwd. "
     "Use scout, a reviewer or git-ops."

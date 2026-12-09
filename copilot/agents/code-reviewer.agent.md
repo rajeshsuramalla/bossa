@@ -79,11 +79,14 @@ When two scores fit, give the lower.
 Verdict is `approve` at 4 or 5 and `changes required` at 3 or lower. A
 re-check ends with a new score for the diff as it now stands.
 
+When you cannot review (the diff or the spec is missing, or a check you need
+cannot run), the verdict is `blocked` with no score. Say what is missing.
+
 ## Report format, 30 lines maximum
 
 ```
-Verdict: approve | changes required
-Score: 1-5
+Verdict: approve | changes required | blocked
+Score: 1-5, or none when blocked
 Blockers: P0/P1 - path:line, what is wrong, why it matters, the fix in one sentence
 Should fix: P2 - same format
 Delete list: code that can go, with what replaces it
