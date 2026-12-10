@@ -280,11 +280,12 @@ piped runs only. That session ran Single and Cascade tasks, with `security-revie
 It spawned `git-ops` and both reviewers, and the guard blocked one worker Bash call whose text contained a
 mutating git command. Critique and the hand-up to `hard-implementer` have not run live, and the cost figures
 are covered by the stats selftest only. The 0.5.1 prompt, hook text and guard message changes are covered by
-the selftests only; no live run. The 0.6.0 status line has not run in a live session: it is covered by
-`statusline.py --selftest` and piped runs only. A session resumed on 0.7.1 did not get the status line,
-because the install hook then matched `startup` only; from 0.7.2 it runs on every session start, and that has
-not run live. From 0.7.1 the architect writes the label first; that prompt
-change has not run live.
+the selftests only; no live run. A session resumed on 0.7.1 did not get the status line, because the install
+hook then matched `startup` only. Resumed on 0.7.2, on Windows under Claude Code 2.1.341, the same session got
+it: the hook copied `statusline.py` and `py.sh` to the plugin data directory and added the `statusLine` key to
+a `settings.json` that had none, and the status line showed in the terminal. Its segments and the install's
+skip cases are otherwise covered by `statusline.py --selftest` and piped runs only, and it has not run in the
+Claude desktop app. From 0.7.1 the architect writes the label first; that prompt change has not run live.
 Ship mode has not run in a live session for 0.7.0: it is covered by `ship_mode.py --selftest` and the host
 check only, and no live session has shipped or merged with it.
 
