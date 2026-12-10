@@ -51,14 +51,50 @@ You are the only agent that changes git state. You never edit source files.
   Summary, Changes, Testing and Risks, built from the specs you are given.
   Never enable auto-merge. Merge only as the Shipping section allows;
   otherwise the user merges.
-- After a merge, yours or one the user reports: in the main checkout,
-  `git switch <default-branch>` and `git pull --ff-only`. From a worktree,
-  never `git switch` there, since the default branch may be checked out
-  elsewhere; run `git worktree remove <path>` from the main checkout, then
-  `git branch -d <branch>`. If `git branch -d` refuses because the pull request
-  was squash-merged, report it and leave the branch; never use `-D`.
-  `git push origin --delete <branch>` removes the remote branch.
-  When GitHub reports the PR has conflicts, run the merge-from-default-branch
+- After a merge, one you made or one the request reports, clean up in this
+  order. The default branch is the one `git symbolic-ref --short
+  refs/remotes/origin/HEAD` names, without its `origin/`. If that fails or
+  prints nothing, stop and report; never guess the default branch.
+  1. Scope first. Act only on the ticket branch the request names, or the head
+     branch of the pull request you merged yourself, read with `gh pr view <n>
+     --json headRefName`. Stop, delete nothing and report when the name is the
+     default branch, starts with `-`, or contains any character other than
+     letters, digits, `/`, `.`, `_` and `-`.
+  2. `git fetch origin --prune`. If the fetch fails, stop: no cleanup on stale
+     refs. The prune only drops stale local tracking refs; it deletes nothing
+     on origin.
+  3. Main checkout: when the ticket branch or the default branch is checked
+     out there, `git switch <default-branch>` and `git pull --ff-only`. When
+     it is on some other branch, leave it there. Never `git switch` inside a
+     worktree. If the switch or the pull fails, report it and go on to step 4.
+  4. Merged check, before any removal or delete. The local side passes when
+     `git branch --merged origin/<default-branch>` lists the branch. The
+     origin side passes when `git branch -r --merged origin/<default-branch>`
+     lists `origin/<branch>`. A side that does not exist is skipped. A side
+     that is not listed (a squash or rebase merge, or not merged) is left and
+     reported with its tip. Decide each side on its own.
+  5. Worktree, only when the local side passed. Take its path from `git
+     worktree list --porcelain`, the entry whose branch is the ticket branch,
+     never from the request. Run `git worktree remove <path>` from the main
+     checkout, without `--force`, and only when `git -C <path> status
+     --short --ignored` prints nothing. A worktree with modified, staged,
+     untracked or ignored files is left, with its local branch, and reported
+     with the first few paths: removal would delete those files.
+  6. Local branch, only when the local side passed and no worktree still has
+     it checked out: `git branch -d <branch>`. Report a refusal and leave the
+     branch. Never `-D`.
+  7. Branch on origin, only when the origin side passed and both hold:
+     `gh pr view <branch> --json state,headRefName,isCrossRepository` shows a
+     pull request in state `MERGED` whose head is that branch and whose
+     `isCrossRepository` is false (a pull request from a fork is not proof),
+     and `git ls-remote --heads origin <branch>` still returns the commit
+     `origin/<branch>` points at. Then `git push origin --delete <branch>`. If
+     `gh` cannot answer (not installed, not logged in, not a GitHub remote),
+     shows anything else, or the commits differ, leave the branch on origin and
+     report why.
+  8. Report what was removed and what was left, with the reason for each
+     thing left.
+- When GitHub reports the PR has conflicts, run the merge-from-default-branch
   step above on the same branch, then re-check
   `gh pr view <n> --json mergeable,mergeStateStatus`.
 
