@@ -73,7 +73,8 @@ only and needs the same python and, on Windows, Git Bash as the hooks.
    to `hard-implementer`, and if `hard-implementer` already had the task the architect stops and puts the
    findings to you.
 4. After the workflow passes, git-ops commits the listed files, one commit per task. It pushes and opens a
-   pull request only when you ask. It merges only in ship mode, described under `## Ship mode`.
+   pull request only when you ask. It merges only in ship mode, described under `## Ship mode`. When you
+   report a merge, the architect sends git-ops to run the after-merge cleanup described under `## Ship mode`.
 
 `/bossa:stats` reads Claude Code's transcripts and prints, for the latest five sessions, main-session tokens,
 worker tokens per agent type and the main session's share, each reply counted once. The table also has `MAIN $`
@@ -207,11 +208,17 @@ It stops and leaves the pull request open when the repository has no checks, the
 configuration such as `.github/workflows/`, a check failed or was cancelled, the wait ran out, GitHub refuses
 the merge, or `gh` has no write access. It never uses `--admin`, never enables auto-merge, never passes
 `--delete-branch` to `gh pr merge`, and never logs in to `gh` or switches its account. After a merge it
-switches the main checkout to the default branch and pulls with `--ff-only`, or from a worktree removes the
-worktree and runs `git branch -d` on the merged branch, never `-D`. A project's `.claude/settings.json`
-`env` can also set `BOSSA_SHIP`, which turns ship mode on for everyone who trusts that folder. That is the
-same trust that lets a project ship hooks, so set it in user settings or the shell to keep the choice
-personal. Ship mode is Claude Code only: the Copilot and Codex architect copies keep the ask-first rule.
+cleans up the ticket branch. When the ticket branch or the default branch is checked out in the main
+checkout, it switches to the default branch and pulls with `--ff-only`, and it leaves any other checkout
+alone; it never switches inside a worktree. It then checks with git that the branch is merged into
+`origin/<default-branch>` before it removes anything. Then it removes the ticket worktree when that holds no
+modified, staged, untracked or ignored files, deletes the local branch with `git branch -d` (never `-D`), and
+deletes the branch on origin when `gh` also shows a merged pull request from that branch; a pull request from a
+fork does not count. A squash-merged or rebase-merged branch is left and reported. A project's
+`.claude/settings.json` `env` can also set `BOSSA_SHIP`, which turns ship mode on for everyone who trusts that
+folder. That is the same trust that lets a project ship hooks, so set it in user settings or the shell to keep
+the choice personal. Ship mode is Claude Code only: the Copilot and Codex architect copies keep the ask-first
+rule, but the after-merge cleanup after a merge you report applies on those hosts too.
 
 ## The guard
 
@@ -280,13 +287,17 @@ piped runs only. That session ran Single and Cascade tasks, with `security-revie
 It spawned `git-ops` and both reviewers, and the guard blocked one worker Bash call whose text contained a
 mutating git command. Critique and the hand-up to `hard-implementer` have not run live, and the cost figures
 are covered by the stats selftest only. The 0.5.1 prompt, hook text and guard message changes are covered by
-the selftests only; no live run. The 0.6.0 status line has not run in a live session: it is covered by
-`statusline.py --selftest` and piped runs only. A session resumed on 0.7.1 did not get the status line,
-because the install hook then matched `startup` only; from 0.7.2 it runs on every session start, and that has
-not run live. From 0.7.1 the architect writes the label first; that prompt
-change has not run live.
+the selftests only; no live run. A session resumed on 0.7.1 did not get the status line, because the install
+hook then matched `startup` only. Resumed on 0.7.2, on Windows under Claude Code 2.1.341, the same session got
+it: the hook copied `statusline.py` and `py.sh` to the plugin data directory and added the `statusLine` key to
+a `settings.json` that had none, and the status line showed in the terminal. Its segments and the install's
+skip cases are otherwise covered by `statusline.py --selftest` and piped runs only, and it has not run in the
+Claude desktop app. From 0.7.1 the architect writes the label first; that prompt change has not run live.
 Ship mode has not run in a live session for 0.7.0: it is covered by `ship_mode.py --selftest` and the host
-check only, and no live session has shipped or merged with it.
+check only, and no live session has shipped or merged with it. The 0.7.3 after-merge cleanup rule has not run
+live; in the live session `git-ops` ran `git fetch origin --prune`, `git branch --merged`, `git branch -d` and
+`git push origin --delete` only on explicit per-task instructions, and the `gh pr view`, `git ls-remote` and
+worktree steps have not run at all.
 
 ## Pairing with caveman and ponytail
 
@@ -325,6 +336,10 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   on `BOSSA_LEVEL`, which caps models and effort only.
 - The ship-mode merge gate is an instruction in the architect and `git-ops` prompts; the guard does not match
   `gh pr merge`, so no hook enforces it.
+- The after-merge cleanup is a set of instructions in the `git-ops` prompt: "never `-D`" and the merged checks
+  are prompt rules, and the guard leaves `git branch -d`, `git branch -D`, `git worktree remove` and `git push
+  origin --delete` open to `git-ops`. The cleanup cannot tell a long-lived branch that was merged from a
+  ticket branch, so protect such branches on the server.
 - The `/bossa:stats` price table is a snapshot of list prices and needs a hand update when they change.
 - `code-reviewer` keeps `memory: project`, stored per project under `.claude/agent-memory/`. Nothing carries
   over between projects.

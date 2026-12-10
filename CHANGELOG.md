@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.3 - 2026-12-10
+
+- After-merge cleanup: `git-ops` now cleans up the ticket branch after a merge, in this order. It acts only on the ticket branch the request names or the head branch of the pull request it merged, and stops without deleting anything when the name is the default branch or has an unusual character. It runs `git fetch origin --prune` and stops if that fails, then in the main checkout switches to the default branch and pulls with `--ff-only` when the ticket or default branch is checked out there; it never switches inside a worktree.
+- Merged check first: each side (local, origin) is decided on its own by `git branch --merged` and `git branch -r --merged` against `origin/<default-branch>`, before anything is removed. A squash- or rebase-merged branch is left and reported with its tip.
+- Removal: the ticket worktree is removed (path from `git worktree list --porcelain`, no `--force`) only when it holds no modified, staged, untracked or ignored files; otherwise it and its branch are left. The local branch goes with `git branch -d`, never `-D`. The branch on origin goes only when `gh pr view` also shows a merged pull request from that branch (not one from a fork) and the remote head is still the commit that was checked.
+- Architect rule 12 (the report rule is now 13): after a merge the user reports, the architect sends `git-ops` to run the cleanup without asking, naming the ticket branch, and takes the merge and the branch name only from the user or its own ticket. The guard still leaves these commands open to `git-ops`, so the rules are prompt-only.
+- The cleanup has not run in a live session; the guard is unchanged and does not enforce it.
+
 ## 0.7.2 - 2026-12-10
 
 - Status line install: the SessionStart hook ran on fresh startup only, so a session resumed after an update never got the bar; it now runs on every session start.
