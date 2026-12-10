@@ -66,7 +66,7 @@ on Windows, Git Bash as the hooks.
    to `hard-implementer`, and if `hard-implementer` already had the task the architect stops and puts the
    findings to you.
 4. After the workflow passes, git-ops commits the listed files, one commit per task. It pushes and opens a
-   pull request only when you ask. It never merges.
+   pull request only when you ask. It merges only in ship mode, described under `## Ship mode`.
 
 `/bossa:stats` reads Claude Code's transcripts and prints, for the latest five sessions, main-session tokens,
 worker tokens per agent type and the main session's share, each reply counted once. The table also has `MAIN $`
@@ -177,6 +177,29 @@ hand. A low score that traces to the spec is the architect's to correct, so it i
 once on the corrected spec before the question goes to you. Light work is committed without a reviewer; the
 architect checks the worker's acceptance output and the list of changed files instead.
 
+## Ship mode
+
+Ship mode is off unless you turn it on. Set `BOSSA_SHIP=merge` in the shell environment or in user settings
+`env`, and the architect's ticket flow can end in a merge. `ask` or an unset variable keeps the default: the
+architect commits each task, git-ops pushes and opens a pull request only when you ask, and you merge. Without
+ship mode git-ops never merges, even when asked in the session. Any other value is treated as `ask`, and the
+architect says so once. A SessionStart hook, `hooks/ship_mode.py`, tells the architect session that the
+mode is on; once every task of a ticket is committed, the architect sends `git-ops` to ship.
+
+Before it ships, `git-ops` confirms the variable itself with `printenv BOSSA_SHIP`. It then pushes, opens the
+pull request and waits for the checks with `gh pr checks --watch` for up to 30 minutes. It reads them again
+after 30 seconds, and merges only when at least one check passed and none failed, was cancelled or is pending.
+The merge is pinned to the commit that was checked (`--match-head-commit`) and is a merge commit, or a squash
+where the repository turns merge commits off.
+
+It stops and leaves the pull request open when the repository has no checks, the pull request changes CI
+configuration such as `.github/workflows/`, a check failed or was cancelled, the wait ran out, GitHub refuses
+the merge, or `gh` has no write access. It never uses `--admin`, never enables auto-merge, never deletes the
+branch, and never logs in to `gh` or switches its account. A project's `.claude/settings.json` `env` can also
+set `BOSSA_SHIP`, which turns ship mode on for everyone who trusts that folder. That is the same trust that
+lets a project ship hooks, so set it in user settings or the shell to keep the choice personal. Ship mode is
+Claude Code only: the Copilot and Codex architect copies keep the ask-first rule.
+
 ## The guard
 
 `hooks/architect_guard.py` runs before every Bash and Agent call: exit 2 blocks with a reason on stderr, and
@@ -226,6 +249,7 @@ in by hand (`codex/README.md`, with the hook trust step). Every host file is gen
 | Stats | full | no | no |
 | Status line | full | no | no |
 | Spawn labels | full | no | no |
+| Ship mode | full | no | no |
 
 ## Tested
 
@@ -240,6 +264,8 @@ session has run the workflows either, and the cost figures are covered by the st
 prompt, hook text and guard message changes are covered by the selftests only; no live run. The 0.6.0 status
 line and spawn labels have not run in a live session either: they are covered by `statusline.py --selftest`,
 `architect_guard.py --selftest` and piped runs only.
+Ship mode has not run in a live session for 0.7.0: it is covered by `ship_mode.py --selftest` and the host
+check only, and no live session has shipped or merged with it.
 
 ## Pairing with caveman and ponytail
 
