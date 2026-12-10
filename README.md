@@ -32,6 +32,25 @@ architect session. Launch the architect on purpose with `claude --agent bossa:ar
 `{"agent": "bossa:architect"}` in `.claude/settings.json`. `--agent` overrides it for one session. The bare
 name `architect` also works unless another agent has that name.
 
+## Status line
+
+```
+Fable 5.2 · high · ctx 0% (0k/1000k) · ~/repos/takeoff-service · 7d 33% ↻Sun 03:00 [CAVEMAN] [PONYTAIL]
+```
+
+bossa ships `hooks/statusline.py`, which draws the model, the session effort, the context use, the folder,
+the weekly usage with its reset time, any further usage window Claude Code sends, and `[CAVEMAN]` and
+`[PONYTAIL]` badges. A plugin cannot set `statusLine`, so a SessionStart hook does the wiring: on
+session start it copies `statusline.py` and `py.sh` to the plugin's data directory and, only when the user
+`settings.json` has no `statusLine` key, adds one that runs the copy. It never changes an existing
+`statusLine`, an unparseable `settings.json` or a read-only `settings.json`, and it touches no other key.
+`BOSSA_STATUSLINE=off` (environment or settings `env`) turns the install off.
+
+The `statusLine` key outlives the plugin, so delete it by hand to remove the bar or after uninstalling
+bossa. A usage window beyond the weekly one, such as a per-model weekly limit, appears only when Claude Code
+sends it; it is not a documented field. The status line is Claude Code only and needs the same python and,
+on Windows, Git Bash as the hooks.
+
 ## How a ticket flows
 
 1. The architect reads your request, asks about anything ambiguous, and answers small factual questions
@@ -116,6 +135,10 @@ the worker's name.
 the guard blocks a choice, its message names the active level and what it allows, and the architect plans
 every later spawn within it.
 
+The guard also labels each allowed architect Agent call. It prefixes the call's `description` with the model
+and effort the architect named, so the agent panel row reads `bossa:implementer  [sonnet · high] Finish
+legacy history load`. With `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, the label carries the effort only.
+
 | `BOSSA_LEVEL` | worker models | efforts |
 | --- | --- | --- |
 | `standard` | haiku, sonnet | low, medium, high |
@@ -177,6 +200,9 @@ unreadable input fails open.
 - `BOSSA_HOST=copilot` or `codex` (set by those hosts' hook files): payloads name no agent, so only the first
   rule applies, to every Bash call, and a block also prints the host's deny JSON.
 
+On an allowed architect Agent call the guard also returns `updatedInput` carrying the labelled description,
+and never a permission decision.
+
 ## Other hosts
 
 ```
@@ -198,6 +224,8 @@ in by hand (`codex/README.md`, with the hook trust step). Every host file is gen
 | Six agents | full | full | copy-in |
 | Git guard | full | destructive git only, every caller | destructive git only, every caller |
 | Stats | full | no | no |
+| Status line | full | no | no |
+| Spawn labels | full | no | no |
 
 ## Tested
 
@@ -209,7 +237,9 @@ The Copilot and Codex files were validated structurally only (JSON, TOML and fro
 selftest); copilot and codex were never run. Per-task model selection and the `BOSSA_LEVEL` rules are covered
 by `architect_guard.py --selftest` only; no live architect session was run with them. No live architect
 session has run the workflows either, and the cost figures are covered by the stats selftest only. The 0.5.1
-prompt, hook text and guard message changes are covered by the selftests only; no live run.
+prompt, hook text and guard message changes are covered by the selftests only; no live run. The 0.6.0 status
+line and spawn labels have not run in a live session either: they are covered by `statusline.py --selftest`,
+`architect_guard.py --selftest` and piped runs only.
 
 ## Pairing with caveman and ponytail
 
@@ -218,6 +248,9 @@ the report format in its own instructions, with the result first and no narratio
 ask for a clipped style. caveman therefore only styles the main session. ponytail
 injects its full rules into every subagent unless `PONYTAIL_SUBAGENT_MATCHER` is set in project settings
 `env`, e.g. `implementer|hard-implementer` (unanchored, so it matches `bossa:implementer`).
+The status line's badges come from reading caveman's and ponytail's flag files
+(`.caveman-active`, `.caveman-sessions/<session>.mode`, `.ponytail-active`); bossa does not run their own
+status line scripts.
 
 ## What to put in your project's CLAUDE.md
 
@@ -257,6 +290,8 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   model choice: their architect copies carry a note in place of the section. The Copilot architect has no
   shell, so `git status`, `git diff` and `git log` go through `scout`. A non-zero hook exit denies Copilot's
   shell call, so a missing Python blocks every shell command there.
+- A plugin cannot set `statusLine` or customise the agent panel rows, which is why the status line is
+  installed by a hook and the label rides on the Agent `description`.
 
 ## Licence
 

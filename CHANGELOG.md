@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 - 2026-12-10
+
+- Status line: bossa ships `hooks/statusline.py`, and a new SessionStart hook installs it as the `statusLine` when `settings.json` has none, unless `BOSSA_STATUSLINE=off` is set.
+- Spawn labels: the guard prefixes each allowed architect Agent call's `description` with the model and effort it named, through `updatedInput`, so the agent panel row shows them; block rules and exit codes are unchanged.
+- `hooks/check_hosts.py` now expects the `SessionStart` event in `hooks/hooks.json`.
+- The status line and spawn labels have not run in a live session; they are covered by `statusline.py --selftest`, `architect_guard.py --selftest` and piped runs only.
+
 ## 0.5.1 - 2026-12-09
 
 - These changes follow an audit of bossa against Anthropic's agent-harness guidance, and are prompt, hook text and message edits with no guard logic change.
