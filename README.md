@@ -35,7 +35,7 @@ name `architect` also works unless another agent has that name.
 ## Status line
 
 ```
-Fable 5.2 · high · ctx 0% (0k/1000k) · ~/repos/my-project · 7d 33% ↻Sun 03:00 [CAVEMAN] [PONYTAIL]
+<model> · <effort> · ctx <used>% (<used>k/<size>k) · <folder> · 7d <used>% ↻<reset> [CAVEMAN] [PONYTAIL]
 ```
 
 bossa ships `hooks/statusline.py`, which draws the model, the session effort, the context use, the folder,
