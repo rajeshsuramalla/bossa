@@ -310,7 +310,7 @@ def _render_checks(root: str) -> List[Check]:
             "total_input_tokens": 0,
             "context_window_size": 1000000,
         },
-        "workspace": {"current_dir": "/home/u/repos/takeoff-service"},
+        "workspace": {"current_dir": "/home/u/repos/my-project"},
         "rate_limits": {
             "five_hour": {"used_percentage": 10, "resets_at": reset},
             "seven_day": dict(window, used_percentage=33),
@@ -319,7 +319,7 @@ def _render_checks(root: str) -> List[Check]:
         },
     }
     target = (
-        "Fable 5.2 \u00b7 high \u00b7 ctx 0% (0k/1000k) \u00b7 ~/repos/takeoff-service"
+        "Fable 5.2 \u00b7 high \u00b7 ctx 0% (0k/1000k) \u00b7 ~/repos/my-project"
         " \u00b7 7d 33% \u21bbSun 03:00 \u00b7 Fable 52% \u21bbSun 03:00"
         " \033[38;5;172m[CAVEMAN]\033[0m \033[38;5;108m[PONYTAIL]\033[0m"
     )
