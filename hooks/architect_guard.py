@@ -8,6 +8,9 @@
    call. BOSSA_WORKER_MODELS replaces the level's model list. Effort is optional only
    while BOSSA_LEVEL is unset. CLAUDE_CODE_SUBAGENT_MODEL_FORCE skips the model rule.
 
+An allowed architect Agent call gets its description prefixed with the worker's model and
+effort through updatedInput.
+
 Exit 0 allows, exit 2 blocks with the reason on stderr. Unreadable input fails open.
 
 BOSSA_HOST=copilot or codex: those PreToolUse payloads carry no agent identity, so only
@@ -51,6 +54,8 @@ LEVELS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
 }
 FORCE_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL_FORCE"
 FORCE_OFF_VALUES = ("", "0", "false", "no", "off")
+LABEL_SEPARATOR = " \u00b7 "
+LABEL_FORMAT = "[%s]"
 
 # Known ceiling: wrappers with options (env -i, sudo -u), bash -c and eval are not unwrapped.
 LINE_CONTINUATION = re.compile(r"\\\r?\n")
@@ -188,13 +193,54 @@ def _check_spawn(tool_input: Dict) -> Optional[str]:
     return None
 
 
+def _is_architect_session(event: Dict, host: str) -> bool:
+    """Tell whether the event comes from the architect running as the main Claude Code session."""
+    return (
+        host == HOST_CLAUDE
+        and not _text(event, "agent_id")
+        and _text(event, "agent_type") in ARCHITECT
+    )
+
+
+def _labelled_description(tool_input: Dict) -> Optional[str]:
+    """Return the Agent description prefixed with the worker's model and effort, or None."""
+    # The force variable is a flag, not a model name, so a forced call names no model.
+    model = "" if _model_forced() else _text(tool_input, "model").strip().lower()
+    effort = _text(tool_input, "effort").strip().lower()
+    parts = [part for part in (model, effort) if part]
+    if not parts:
+        return None
+    label = LABEL_FORMAT % LABEL_SEPARATOR.join(parts)
+    description = _text(tool_input, "description")
+    if description.startswith(label):
+        return None
+    return label + " " + description if description.strip() else label
+
+
+def _relabel(event: Dict, host: str) -> str:
+    """Return the stdout JSON that labels an allowed architect Agent call, or "" to leave it."""
+    if _text(event, "tool_name") != "Agent" or not _is_architect_session(event, host):
+        return ""
+    tool_input = event.get("tool_input") or {}
+    description = _labelled_description(tool_input)
+    if description is None:
+        return ""
+    return json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": {**tool_input, "description": description},
+            }
+        }
+    )
+
+
 def check(event: Dict, host: str = HOST_CLAUDE) -> Optional[str]:
     """Return the reason to block this tool call, or None to allow it."""
     tool = _text(event, "tool_name")
     tool_input = event.get("tool_input") or {}
     if not isinstance(tool_input, dict):
         raise ValueError("tool_input is not an object")
-    agent_id = _text(event, "agent_id")
     agent_type = _text(event, "agent_type")
     command = _collapse(_text(tool_input, "command"))
 
@@ -208,7 +254,7 @@ def check(event: Dict, host: str = HOST_CLAUDE) -> Optional[str]:
             if GIT_WRITE.search(git_view):
                 return BLOCK_GIT_WRITE
 
-    if host != HOST_CLAUDE or agent_id or agent_type not in ARCHITECT:
+    if not _is_architect_session(event, host):
         return None
 
     if tool == "Agent":
@@ -222,7 +268,7 @@ def check(event: Dict, host: str = HOST_CLAUDE) -> Optional[str]:
 
 
 def evaluate(raw: str, host: str = HOST_CLAUDE) -> Tuple[int, str, str]:
-    """Turn raw hook input into an exit code, a stderr message and a stdout deny payload."""
+    """Turn raw hook input into an exit code, a stderr message and a stdout payload."""
     try:
         event = json.loads(raw)
         if not isinstance(event, dict):
@@ -233,7 +279,7 @@ def evaluate(raw: str, host: str = HOST_CLAUDE) -> Tuple[int, str, str]:
     if reason:
         message = "Blocked: " + reason
         return EXIT_BLOCK, message, _deny_json(host, message)
-    return EXIT_ALLOW, "", ""
+    return EXIT_ALLOW, "", _relabel(event, host)
 
 
 def _call(tool: str, agent_type: str = "", agent_id: str = "", **tool_input: str) -> str:
@@ -425,6 +471,53 @@ def _host_cases() -> List[Tuple[str, str, str, int, str]]:
     ]
 
 
+def _relabel_cases() -> List[Tuple[str, Dict[str, str], str, str, int, Optional[Dict]]]:
+    """Return (name, env, host, input, exit code, expected updatedInput or None) cases."""
+    architect = PLUGIN + ":architect"
+    fields = {
+        "subagent_type": PLUGIN + ":implementer",
+        "prompt": "p",
+        "model": "sonnet",
+        "effort": "high",
+        "description": "X",
+    }
+
+    def agent(agent_type: str = architect, agent_id: str = "", drop: Tuple[str, ...] = (), **more):
+        merged = {key: value for key, value in {**fields, **more}.items() if key not in drop}
+        return _call("Agent", agent_type, agent_id, **merged)
+
+    def labelled(description: str, drop: Tuple[str, ...] = (), **more) -> Dict:
+        merged = {**fields, **more, "description": description}
+        return {key: value for key, value in merged.items() if key not in drop}
+
+    def case(name, raw, updated=None, env=None, host=HOST_CLAUDE, code=EXIT_ALLOW):
+        return name, env or {}, host, raw, code, updated
+
+    both = "[sonnet \u00b7 high] X"
+    forced = {FORCE_MODEL_ENV: "1"}
+    return [
+        case("label model and effort", agent(), labelled(both)),
+        case(
+            "label is lower-cased and trimmed", agent(model=" Sonnet ", effort=" HIGH "),
+            labelled(both, model=" Sonnet ", effort=" HIGH "),
+        ),
+        case("label without effort", agent(drop=("effort",)), labelled("[sonnet] X", ("effort",))),
+        case("blank description gets the label alone", agent(description=" "),
+             labelled("[sonnet \u00b7 high]")),
+        case("absent description gets the label alone", agent(drop=("description",)),
+             labelled("[sonnet \u00b7 high]")),
+        case("labelled description is kept", agent(description=both)),
+        case("plain session is left alone", agent("")),
+        case("subagent call is left alone", agent(agent_id="a1")),
+        case("blocked spawn has no update", agent(model="fable"), code=EXIT_BLOCK),
+        case("copilot is left alone", agent(), host=HOST_COPILOT),
+        case("codex is left alone", agent(), host=HOST_CODEX),
+        case("bash is left alone", _call("Bash", architect, command="ls")),
+        case("forced drops the model", agent(), labelled("[high] X"), forced),
+        case("forced without effort has no label", agent(drop=("effort",)), env=forced),
+    ]
+
+
 def _host_env_cases() -> List[Tuple[str, Optional[str], str]]:
     """Return (name, BOSSA_HOST value or None for unset, expected host) cases."""
     return [
@@ -485,6 +578,24 @@ def selftest() -> int:
                 "FAIL %s: want exit %d and %r, got %d and %r"
                 % (name, expected, expected_stdout, code, stdout)
             )
+    relabel_cases = _relabel_cases()
+    for name, env, host, raw, expected, updated in relabel_cases:
+        os.environ.pop(FORCE_MODEL_ENV, None)
+        os.environ.update(env)
+        code, message, stdout = evaluate(raw, host)
+        want_stdout = (
+            json.dumps(
+                {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": updated}}
+            )
+            if updated
+            else ""
+        )
+        if code != expected or stdout != want_stdout or bool(message) != (code == EXIT_BLOCK):
+            failures.append(
+                "FAIL %s: want exit %d and %r, got %d and %r (stderr %r)"
+                % (name, expected, want_stdout, code, stdout, message)
+            )
+    os.environ.pop(FORCE_MODEL_ENV, None)
     env_cases = _host_env_cases()
     saved = os.environ.pop(HOST_ENV, None)
     for name, value, expected_host in env_cases:
@@ -523,7 +634,12 @@ def selftest() -> int:
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return EXIT_SELFTEST_FAILED
-    total = sum(map(len, (cases, level_cases, host_cases, env_cases, model_cases, force_cases)))
+    total = sum(
+        map(
+            len,
+            (cases, level_cases, host_cases, relabel_cases, env_cases, model_cases, force_cases),
+        )
+    )
     print("bossa guard selftest: %d cases passed" % total)
     return EXIT_ALLOW
 
