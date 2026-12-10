@@ -294,10 +294,13 @@ a `settings.json` that had none, and the status line showed in the terminal. Its
 skip cases are otherwise covered by `statusline.py --selftest` and piped runs only, and it has not run in the
 Claude desktop app. From 0.7.1 the architect writes the label first; that prompt change has not run live.
 Ship mode has not run in a live session for 0.7.0: it is covered by `ship_mode.py --selftest` and the host
-check only, and no live session has shipped or merged with it. The 0.7.3 after-merge cleanup rule has not run
-live; in the live session `git-ops` ran `git fetch origin --prune`, `git branch --merged`, `git branch -d` and
-`git push origin --delete` only on explicit per-task instructions, and the `gh pr view`, `git ls-remote` and
-worktree steps have not run at all.
+check only, and no live session has shipped or merged with it. The 0.7.3 after-merge cleanup ran once in the
+live session, as an explicit step list from the architect, because that session still carried the earlier
+prompts. `git-ops` fetched with prune, switched and pulled, ran the merged check, deleted two local branches
+with `git branch -d`, and deleted on origin the one branch for which `gh pr view` showed a merged
+pull request; the other branch had no pull request of its own and was left on origin. Rule 12 and the 0.7.3
+`git-ops` text themselves have not run live, and neither have the worktree removal, the refusals or the
+fork case.
 
 ## Pairing with caveman and ponytail
 
