@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 - 2026-12-10
+
+- Ship mode: opt-in with `BOSSA_SHIP=merge` in the environment or settings `env`, and a SessionStart hook, `hooks/ship_mode.py`, tells the architect when it is on; the default still never merges.
+- Merge gate: `git-ops` merges only after `gh pr checks --watch` shows at least one passing check and none failed, cancelled or pending, and it stops with the pull request open when the repository has no checks, CI configuration changed, or GitHub refuses the merge.
+- Ship mode has not run in a live session; it is covered by `ship_mode.py --selftest` and the host check only.
+
 ## 0.6.0 - 2026-12-10
 
 - Status line: bossa ships `hooks/statusline.py`, and a new SessionStart hook installs it as the `statusLine` when `settings.json` has none, unless `BOSSA_STATUSLINE=off` is set.
