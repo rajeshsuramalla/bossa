@@ -223,7 +223,7 @@ def _check_manifests(check: Callable[[str, object, object], None]) -> None:
     codex_market = _load_json(ROOT / ".agents" / "plugins" / "marketplace.json")["plugins"]
     check("codex marketplace source", codex_market[0]["source"], CODEX_LOCAL_SOURCE)
     claude_hooks = _load_json(ROOT / "hooks" / "hooks.json")["hooks"]
-    check("claude hooks events", sorted(claude_hooks), ["PreToolUse", "SubagentStart"])
+    check("claude hooks events", sorted(claude_hooks), ["PreToolUse", "SessionStart", "SubagentStart"])
 
     check("copilot agents dir exists", (ROOT / copilot["agents"]).is_dir(), True)
     check("copilot hooks file exists", (ROOT / copilot["hooks"]).is_file(), True)
