@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1 - 2026-12-10
+
+- Spawn labels: the architect now writes the `[model · effort]` label at the start of each Agent `description` itself, because a live 0.6.0 session in auto mode showed Claude Code sending every Agent call the guard relabelled back to be issued again; the guard still adds a missing label.
+- The prompt change has not run in a live session; `check_hosts.py --selftest` covers that the architect text and its host substitution still match.
+
 ## 0.7.0 - 2026-12-10
 
 - Ship mode: opt-in with `BOSSA_SHIP=merge` in the environment or settings `env`, and a SessionStart hook, `hooks/ship_mode.py`, tells the architect when it is on; the default still never merges.

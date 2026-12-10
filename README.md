@@ -135,9 +135,11 @@ the worker's name.
 the guard blocks a choice, its message names the active level and what it allows, and the architect plans
 every later spawn within it.
 
-The guard also labels each allowed architect Agent call. It prefixes the call's `description` with the model
-and effort the architect named, so the agent panel row reads `bossa:implementer  [sonnet · high] Finish
-legacy history load`. With `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, the label carries the effort only.
+Each architect spawn carries a label. The architect starts the Agent `description` with the model and effort
+it names, so the agent panel row reads `bossa:implementer  [sonnet · high] Finish legacy history load`. The
+guard adds the label through `updatedInput` when it is missing. In auto mode Claude Code sends a call that a
+hook changed back to be issued again, which is why the architect writes the label first. With
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, the guard's label carries the effort only.
 
 | `BOSSA_LEVEL` | worker models | efforts |
 | --- | --- | --- |
@@ -264,6 +266,9 @@ session has run the workflows either, and the cost figures are covered by the st
 prompt, hook text and guard message changes are covered by the selftests only; no live run. The 0.6.0 status
 line and spawn labels have not run in a live session either: they are covered by `statusline.py --selftest`,
 `architect_guard.py --selftest` and piped runs only.
+A live auto-mode session on 0.6.0 then showed the guard's label applied and each relabelled Agent call sent
+back by auto mode to be issued again; from 0.7.1 the architect writes the label first, and that prompt change
+has not run live.
 Ship mode has not run in a live session for 0.7.0: it is covered by `ship_mode.py --selftest` and the host
 check only, and no live session has shipped or merged with it.
 

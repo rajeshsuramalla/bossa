@@ -126,6 +126,10 @@ architect.
 - `hard-implementer` under rule 9 runs on the Heavy row: the model and
   effort change, the workflow does not.
 - Do not size a task up to be safe.
+- Start every Agent `description` with `[model · effort]`, lower case, the
+  values you name on the call, as in `[sonnet · high] Fix order totals`;
+  leave out a part you do not name. The guard adds a missing label, but auto
+  mode then sends the call back to be issued again.
 - The user sets a ceiling with `BOSSA_LEVEL`: standard allows haiku and sonnet
   up to high effort, high adds opus and xhigh, max adds `max` effort. A block
   message names the active level and what it allows: plan every later spawn
