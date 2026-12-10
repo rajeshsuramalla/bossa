@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2 - 2026-12-10
+
+- Status line install: the SessionStart hook ran on fresh startup only, so a session resumed after an update never got the bar; it now runs on every session start.
+- The example status line in the README and the selftest uses a neutral folder name.
+
 ## 0.7.1 - 2026-12-10
 
 - Spawn labels: the architect now writes the `[model · effort]` label at the start of each Agent `description` itself, because a live 0.6.0 session in auto mode showed Claude Code sending every Agent call the guard relabelled back to be issued again; the guard still adds a missing label.

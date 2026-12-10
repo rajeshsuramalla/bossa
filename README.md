@@ -35,16 +35,16 @@ name `architect` also works unless another agent has that name.
 ## Status line
 
 ```
-Fable 5.2 · high · ctx 0% (0k/1000k) · ~/repos/takeoff-service · 7d 33% ↻Sun 03:00 [CAVEMAN] [PONYTAIL]
+Fable 5.2 · high · ctx 0% (0k/1000k) · ~/repos/my-project · 7d 33% ↻Sun 03:00 [CAVEMAN] [PONYTAIL]
 ```
 
 bossa ships `hooks/statusline.py`, which draws the model, the session effort, the context use, the folder,
 the weekly usage with its reset time, any further usage window Claude Code sends, and `[CAVEMAN]` and
 `[PONYTAIL]` badges. A non-default mode shows inside the badge, as in `[CAVEMAN:ULTRA]`. The five-hour window
 and the spend limit are not shown. A plugin cannot set `statusLine`, so a SessionStart hook does the wiring:
-on a fresh startup (its matcher is `startup`, so not on resume, clear or compact) it copies `statusline.py`
-and `py.sh` to the plugin's data directory and, only when the user `settings.json` has no `statusLine` key,
-adds one that runs the copy; a missing `settings.json` is created. It never changes an existing
+on every session start (startup, resume, clear and compact) it copies `statusline.py` and `py.sh` to the
+plugin's data directory and, only when the user `settings.json` has no `statusLine` key, adds one that runs
+the copy; a missing `settings.json` is created. It never changes an existing
 `statusLine`, an unparseable `settings.json` or a read-only `settings.json`, and it touches no other key. It
 adds no `statusLine` when the config directory does not exist, and does nothing when `CLAUDE_PLUGIN_DATA` is
 unset or not an absolute path. `BOSSA_STATUSLINE` set to `off`, `0`, `false` or `no` (environment or
@@ -52,10 +52,11 @@ settings `env`) turns the install off. When `CLAUDE_CONFIG_DIR` is set, the inst
 `settings.json` and the badges read the flag files there; `/bossa:stats` reads it too, to find the session
 transcripts.
 
-The `statusLine` key outlives the plugin, so delete it by hand to remove the bar or after uninstalling
-bossa. A usage window beyond the weekly one, such as a per-model weekly limit, appears only when Claude Code
-sends it; it is not a documented field. The status line is Claude Code only and needs the same python and,
-on Windows, Git Bash as the hooks.
+The `statusLine` key outlives the plugin. To remove the bar while bossa is installed, set
+`BOSSA_STATUSLINE=off` first and then delete the key, because the install hook adds it again otherwise; after
+uninstalling bossa, delete the key by hand. A usage window beyond the weekly one, such as a per-model weekly
+limit, appears only when Claude Code sends it; it is not a documented field. The status line is Claude Code
+only and needs the same python and, on Windows, Git Bash as the hooks.
 
 ## How a ticket flows
 
@@ -280,7 +281,9 @@ It spawned `git-ops` and both reviewers, and the guard blocked one worker Bash c
 mutating git command. Critique and the hand-up to `hard-implementer` have not run live, and the cost figures
 are covered by the stats selftest only. The 0.5.1 prompt, hook text and guard message changes are covered by
 the selftests only; no live run. The 0.6.0 status line has not run in a live session: it is covered by
-`statusline.py --selftest` and piped runs only. From 0.7.1 the architect writes the label first; that prompt
+`statusline.py --selftest` and piped runs only. A session resumed on 0.7.1 did not get the status line,
+because the install hook then matched `startup` only; from 0.7.2 it runs on every session start, and that has
+not run live. From 0.7.1 the architect writes the label first; that prompt
 change has not run live.
 Ship mode has not run in a live session for 0.7.0: it is covered by `ship_mode.py --selftest` and the host
 check only, and no live session has shipped or merged with it.
