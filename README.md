@@ -40,11 +40,17 @@ Fable 5.2 · high · ctx 0% (0k/1000k) · ~/repos/takeoff-service · 7d 33% ↻S
 
 bossa ships `hooks/statusline.py`, which draws the model, the session effort, the context use, the folder,
 the weekly usage with its reset time, any further usage window Claude Code sends, and `[CAVEMAN]` and
-`[PONYTAIL]` badges. A plugin cannot set `statusLine`, so a SessionStart hook does the wiring: on
-session start it copies `statusline.py` and `py.sh` to the plugin's data directory and, only when the user
-`settings.json` has no `statusLine` key, adds one that runs the copy. It never changes an existing
-`statusLine`, an unparseable `settings.json` or a read-only `settings.json`, and it touches no other key.
-`BOSSA_STATUSLINE=off` (environment or settings `env`) turns the install off.
+`[PONYTAIL]` badges. A non-default mode shows inside the badge, as in `[CAVEMAN:ULTRA]`. The five-hour window
+and the spend limit are not shown. A plugin cannot set `statusLine`, so a SessionStart hook does the wiring:
+on a fresh startup (its matcher is `startup`, so not on resume, clear or compact) it copies `statusline.py`
+and `py.sh` to the plugin's data directory and, only when the user `settings.json` has no `statusLine` key,
+adds one that runs the copy; a missing `settings.json` is created. It never changes an existing
+`statusLine`, an unparseable `settings.json` or a read-only `settings.json`, and it touches no other key. It
+adds no `statusLine` when the config directory does not exist, and does nothing when `CLAUDE_PLUGIN_DATA` is
+unset or not an absolute path. `BOSSA_STATUSLINE` set to `off`, `0`, `false` or `no` (environment or
+settings `env`) turns the install off. When `CLAUDE_CONFIG_DIR` is set, the install edits that directory's
+`settings.json` and the badges read the flag files there; `/bossa:stats` reads it too, to find the session
+transcripts.
 
 The `statusLine` key outlives the plugin, so delete it by hand to remove the bar or after uninstalling
 bossa. A usage window beyond the weekly one, such as a per-model weekly limit, appears only when Claude Code
@@ -90,7 +96,7 @@ fraction of the input price, so the token share and the cost share differ.
 | `hard-implementer` | Concurrency, caching, algorithms, contract changes, security-sensitive code. | opus |
 | `code-reviewer` | Reviews every Standard or Heavy diff before commit and scores it 1 to 5. | opus |
 | `security-reviewer` | Reviews diffs that touch auth, input, queries, paths, secrets, crypto, dependencies. | opus |
-| `git-ops` | Every branch, stage, commit, push, pull request, rebase, tag. | sonnet |
+| `git-ops` | Every branch, stage, commit, push, pull request, rebase, tag; merges only in ship mode. | sonnet |
 
 The architect names a model and an effort on every spawn, sized to the task; the column is what a worker runs
 on in a session without the architect. The architect itself runs on `fable`; `/model` in the session changes
@@ -137,9 +143,11 @@ every later spawn within it.
 
 Each architect spawn carries a label. The architect starts the Agent `description` with the model and effort
 it names, so the agent panel row reads `bossa:implementer  [sonnet · high] Finish legacy history load`. The
-guard adds the label through `updatedInput` when it is missing. In auto mode Claude Code sends a call that a
-hook changed back to be issued again, which is why the architect writes the label first. With
-`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, the guard's label carries the effort only.
+guard adds the label through `updatedInput` when it is missing. In a live auto-mode session on 0.6.0, Claude
+Code sent each call the hook changed back to be issued again, which is why the architect writes the label
+first. The label is Claude Code only, and a part the call does not name is left out: without `BOSSA_LEVEL`
+the architect may omit `effort`, and with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, the guard's label carries
+the effort only.
 
 | `BOSSA_LEVEL` | worker models | efforts |
 | --- | --- | --- |
@@ -184,9 +192,9 @@ architect checks the worker's acceptance output and the list of changed files in
 Ship mode is off unless you turn it on. Set `BOSSA_SHIP=merge` in the shell environment or in user settings
 `env`, and the architect's ticket flow can end in a merge. `ask` or an unset variable keeps the default: the
 architect commits each task, git-ops pushes and opens a pull request only when you ask, and you merge. Without
-ship mode git-ops never merges, even when asked in the session. Any other value is treated as `ask`, and the
-architect says so once. A SessionStart hook, `hooks/ship_mode.py`, tells the architect session that the
-mode is on; once every task of a ticket is committed, the architect sends `git-ops` to ship.
+ship mode `git-ops` is instructed not to merge, even when asked in the session. Any other value is treated
+as `ask`, and the architect says so once. A SessionStart hook, `hooks/ship_mode.py`, tells the architect
+session that the mode is on; once every task of a ticket is committed, the architect sends `git-ops` to ship.
 
 Before it ships, `git-ops` confirms the variable itself with `printenv BOSSA_SHIP`. It then pushes, opens the
 pull request and waits for the checks with `gh pr checks --watch` for up to 30 minutes. It reads them again
@@ -196,11 +204,13 @@ where the repository turns merge commits off.
 
 It stops and leaves the pull request open when the repository has no checks, the pull request changes CI
 configuration such as `.github/workflows/`, a check failed or was cancelled, the wait ran out, GitHub refuses
-the merge, or `gh` has no write access. It never uses `--admin`, never enables auto-merge, never deletes the
-branch, and never logs in to `gh` or switches its account. A project's `.claude/settings.json` `env` can also
-set `BOSSA_SHIP`, which turns ship mode on for everyone who trusts that folder. That is the same trust that
-lets a project ship hooks, so set it in user settings or the shell to keep the choice personal. Ship mode is
-Claude Code only: the Copilot and Codex architect copies keep the ask-first rule.
+the merge, or `gh` has no write access. It never uses `--admin`, never enables auto-merge, never passes
+`--delete-branch` to `gh pr merge`, and never logs in to `gh` or switches its account. After a merge it
+switches the main checkout to the default branch and pulls with `--ff-only`, or from a worktree removes the
+worktree and runs `git branch -d` on the merged branch, never `-D`. A project's `.claude/settings.json`
+`env` can also set `BOSSA_SHIP`, which turns ship mode on for everyone who trusts that folder. That is the
+same trust that lets a project ship hooks, so set it in user settings or the shell to keep the choice
+personal. Ship mode is Claude Code only: the Copilot and Codex architect copies keep the ask-first rule.
 
 ## The guard
 
@@ -258,17 +268,20 @@ in by hand (`codex/README.md`, with the hook trust step). Every host file is gen
 A live `claude -p --agent bossa:architect` run on Claude Code 2.1.287 showed the architect spawn `bossa:scout`
 through the scoped allowlist and the guard block a piped Bash call; `/bossa:stats` ran live too. Only
 validated or fed stdin: the companion installs (`caveman@bossa`, `ponytail@bossa`) and the SubagentStart hook.
-Only `--selftest` covers worker git blocks, `git-ops` and reviewer spawns, and a bare `architect` agent type.
+Only `--selftest` covers a bare `architect` agent type.
 The Copilot and Codex files were validated structurally only (JSON, TOML and frontmatter parse, guard
-selftest); copilot and codex were never run. Per-task model selection and the `BOSSA_LEVEL` rules are covered
-by `architect_guard.py --selftest` only; no live architect session was run with them. No live architect
-session has run the workflows either, and the cost figures are covered by the stats selftest only. The 0.5.1
-prompt, hook text and guard message changes are covered by the selftests only; no live run. The 0.6.0 status
-line and spawn labels have not run in a live session either: they are covered by `statusline.py --selftest`,
-`architect_guard.py --selftest` and piped runs only.
-A live auto-mode session on 0.6.0 then showed the guard's label applied and each relabelled Agent call sent
-back by auto mode to be issued again; from 0.7.1 the architect writes the label first, and that prompt change
-has not run live.
+selftest); copilot and codex were never run. One live auto-mode architect session, on bossa 0.6.0 and then
+0.7.0 under Claude Code 2.1.341, named a model and an effort on every spawn. The guard allowed the calls and
+added the label, and auto mode sent each relabelled Agent call back to be issued again. A description that
+already carried the label went through unchanged and was not sent back. The `BOSSA_LEVEL` blocks (a model or
+effort above the level, a missing one, a mistyped level) are covered by `architect_guard.py --selftest` and
+piped runs only. That session ran Single and Cascade tasks, with `security-reviewer` joining and fix rounds.
+It spawned `git-ops` and both reviewers, and the guard blocked one worker Bash call whose text contained a
+mutating git command. Critique and the hand-up to `hard-implementer` have not run live, and the cost figures
+are covered by the stats selftest only. The 0.5.1 prompt, hook text and guard message changes are covered by
+the selftests only; no live run. The 0.6.0 status line has not run in a live session: it is covered by
+`statusline.py --selftest` and piped runs only. From 0.7.1 the architect writes the label first; that prompt
+change has not run live.
 Ship mode has not run in a live session for 0.7.0: it is covered by `ship_mode.py --selftest` and the host
 check only, and no live session has shipped or merged with it.
 
@@ -280,8 +293,8 @@ ask for a clipped style. caveman therefore only styles the main session. ponytai
 injects its full rules into every subagent unless `PONYTAIL_SUBAGENT_MATCHER` is set in project settings
 `env`, e.g. `implementer|hard-implementer` (unanchored, so it matches `bossa:implementer`).
 The status line's badges come from reading caveman's and ponytail's flag files
-(`.caveman-active`, `.caveman-sessions/<session>.mode`, `.ponytail-active`); bossa does not run their own
-status line scripts.
+(`.caveman-active`, `.caveman-sessions/<session>.mode`, `.ponytail-active`); bossa does not run caveman's or
+ponytail's status line scripts.
 
 ## What to put in your project's CLAUDE.md
 
@@ -307,6 +320,8 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   chosen.
 - Workflows are instructions in the architect's prompt; the guard does not enforce them. They do not depend
   on `BOSSA_LEVEL`, which caps models and effort only.
+- The ship-mode merge gate is an instruction in the architect and `git-ops` prompts; the guard does not match
+  `gh pr merge`, so no hook enforces it.
 - The `/bossa:stats` price table is a snapshot of list prices and needs a hand update when they change.
 - `code-reviewer` keeps `memory: project`, stored per project under `.claude/agent-memory/`. Nothing carries
   over between projects.
