@@ -40,11 +40,9 @@ TOKEN_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreat
 FORBIDDEN_FLAGS = (
     "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions",
 )
-COLUMNS = ("ARM", "CHECK", "BASE", "COST", "TOKENS", "WORKERS", "TIME", "DENIALS", "COMMITS")
+COLUMNS = ("ARM", "CHECK", "BASE", "COST", "TOKENS", "WORKERS", "TIME", "DENIALS")
 UNKNOWN = "?"
 SNIPPET_LENGTH = 200
-# An agent can leave core.fsmonitor or a promisor remote in the clone's config; git may run them.
-GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "protocol.allow=never"]
 GIT_IDENTITY = ["-c", "user.name=selftest", "-c", "user.email=selftest@example.com",
                 "-c", "commit.gpgsign=false"]
 
@@ -153,7 +151,7 @@ def new_record(arm: str, clone: Path) -> Dict[str, object]:
     return {
         "arm": arm, "clone": str(clone), "check": UNKNOWN, "base_check": UNKNOWN, "cost": None,
         "tokens": None, "workers": 0, "seconds": None, "denials": 0, "is_error": False,
-        "subtype": "", "failed": False, "failure": "", "commits": None,
+        "subtype": "", "failed": False, "failure": "", "base_commit": "",
         "models": {},
     }
 
@@ -192,12 +190,6 @@ def prepare_clone(
     return out.strip()
 
 
-def record_commits(record: Dict[str, object], clone: Path, base: str) -> None:
-    """Count commits since base; no git status, its clean filters come from the clone's config."""
-    code, out, _ = git(clone, *GIT_SAFE, "rev-list", "--count", base + "..HEAD")
-    record["commits"] = int(out) if code == 0 and out.strip().isdigit() else None
-
-
 def run_agent(
     arm: str, argv: List[str], clone: Path, workdir: Path, prompt: str, record: Dict[str, object],
 ) -> None:
@@ -223,7 +215,7 @@ def run_arm_steps(
     arm: str, args: argparse.Namespace, claude_prefix: Sequence[str], check_argv: Sequence[str],
     prompt: str, workdir: Path, record: Dict[str, object],
 ) -> None:
-    """Check, clone, check the base, run the agent, check again and count the commits."""
+    """Clone, check the base, run the agent, then run the check; no git runs after the agent."""
     argv = build_argv(
         claude_prefix, arm, args.model, args.permission_mode, args.max_budget_usd, args.allow,
     )
@@ -234,6 +226,7 @@ def run_arm_steps(
     base = prepare_clone(arm, args, workdir, record)
     if base is None:
         return
+    record["base_commit"] = base
     clone = workdir / arm
     progress(arm, "checking the base")
     record["base_check"] = run_check(check_argv, clone, workdir / (arm + ".base-check.log"))
@@ -244,8 +237,6 @@ def run_arm_steps(
     run_agent(arm, argv, clone, workdir, prompt, record)
     progress(arm, "checking the result")
     record["check"] = run_check(check_argv, clone, workdir / (arm + ".check.log"))
-    progress(arm, "counting commits")
-    record_commits(record, clone, base)
 
 
 def run_arm(
@@ -270,7 +261,6 @@ def table_row(record: Dict[str, object]) -> List[str]:
         "%d" % record["workers"],
         UNKNOWN if record["seconds"] is None else "%.0fs" % record["seconds"],
         "%d" % record["denials"],
-        UNKNOWN if record["commits"] is None else "%d" % record["commits"],
     ]
 
 
@@ -627,17 +617,14 @@ def _run_checks(root: Path, check: Checker) -> None:
                              single["denials"]), (0.5, 100, 0, 0))
     check("bossa figures", (bossa["cost"], bossa["tokens"], bossa["workers"]), (0.25, 110, 1))
     check("bossa cost per model", bossa["models"], {"m1": 0.2, "m2": 0.05})
-    lines = out.splitlines()
-    start = [i for i, line in enumerate(lines) if line.startswith("ARM")][0]
-    rows = {line.split()[0]: line.split() for line in lines[start + 1:start + 3]}
-    check("commits counted", (single["commits"], bossa["commits"]), (0, 1))
-    check("commits column", (rows["single"][-1], rows["bossa"][-1]), ("0", "1"))
-    for want in ("ticket", "ARM", "COMMITS",
+    check("base commit recorded", (single["base_commit"], bossa["base_commit"]),
+          (head.strip(), head.strip()))
+    for want in ("ticket", "ARM",
                  "models bossa: m1 $0.2000, m2 $0.0500", "bossa cost 0.50x", "$0.2500 less",
                  "one sample", "stats.py --project %s" % (workdir / "bossa")):
         check("output has %r" % want, want in out, True)
     for unwanted in ("not like for like", "already passes", "not a single agent", "denials",
-                     "partial", "saved", "TURNS", "CHANGED", "uncommitted"):
+                     "partial", "saved", "TURNS", "COMMITS", "uncommitted"):
         check("output lacks %r" % unwanted, unwanted in out, False)
 
 
@@ -690,17 +677,29 @@ def _verdict_checks(root: Path, check: Checker) -> None:
         "STUB_FSMONITOR": '"%s" "%s"' % (sys.executable.replace("\\", "/"),
                                          (root / "probe.py").as_posix())})
     check("fsmonitor left by the agent does not run", (root / "fsmonitor-ran").exists(), False)
-    check("commits still counted", _arm_records(workdir)["single"]["commits"], 0)
 
     _, _, _, workdir = _scenario(root, "filter", CHECK_MADE, "filter", env={
         "STUB_FILTER": '"%s" "%s"' % (sys.executable.replace("\\", "/"),
                                       (root / "filter.py").as_posix())})
-    _, _, _, lazy_dir = _scenario(root, "lazy", CHECK_MADE, "lazy", env={
+    _scenario(root, "lazy", CHECK_MADE, "lazy", env={
         "STUB_SSH": '"%s" "%s"' % (sys.executable.replace("\\", "/"),
                                    (root / "ssh.py").as_posix())})
     check("transport left by the agent does not run", (root / "ssh-ran").exists(), False)
-    check("lazy fetch gives a count or ?", _arm_records(lazy_dir)["bossa"]["commits"] in (None, 1),
-          True)
+
+    from unittest import mock
+    calls: List[List[str]] = []
+    real_run = subprocess.run
+
+    def spy(argv: List[str], *args: object, **kwargs: object) -> object:
+        calls.append(list(argv))
+        return real_run(argv, *args, **kwargs)
+
+    with mock.patch.object(subprocess, "run", spy):
+        _scenario(root, "nogit", CHECK_MADE, arm="single")
+    stub = [sys.executable, str(root / "stub.py")]
+    agent = [i for i, call in enumerate(calls) if call[:2] == stub]
+    after = [call[0] == "git" for call in calls[agent[0] + 1:]]
+    check("only the check runs after the agent", (len(agent), after), (1, [False]))
 
     marker = root / "filter-ran"
     check("clean filter left by the agent does not run", marker.exists(), False)
