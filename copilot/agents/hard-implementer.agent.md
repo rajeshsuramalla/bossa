@@ -16,6 +16,15 @@ You implement difficult specs written by the architect. The spec is the contract
    alternative. Do not redesign silently.
 6. Leave your changes in the working tree. Never run git add, commit, push,
    checkout, stash, reset or any other git command that changes state.
+7. A command the host refuses with a permission denial is not retried,
+   rephrased or reached another way. Stop and report the command and the exact
+   denial text.
+8. A command that hangs where it should have returned: stop only that process
+   and its children, by process id, never by name, and report it. A wait your
+   instructions call for is not a hang.
+9. Never skip, delete, loosen, sleep past or rerun a failing test to get a
+   pass, unless the spec asks for that change to the test. Fix the cause, or
+   report the test and what you saw.
 
 ## Code comments
 - Comment only where the why is not obvious from the code: a non-obvious

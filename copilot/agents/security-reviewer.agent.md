@@ -22,6 +22,12 @@ and never run mutating git commands.
    - error messages that leak internals
 3. Report only defects with a concrete path from input to impact.
    No generic hardening advice.
+4. A command the host refuses with a permission denial is not retried,
+   rephrased or reached another way. Stop and report the command and the exact
+   denial text.
+5. A command that hangs where it should have returned: stop only that process
+   and its children, by process id, never by name, and report it. A wait your
+   instructions call for is not a hang.
 
 Report format, 20 lines maximum:
 Verdict: approve | changes required

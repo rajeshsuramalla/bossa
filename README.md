@@ -76,6 +76,50 @@ only and needs the same python and, on Windows, Git Bash as the hooks.
    pull request only when you ask. It merges only in ship mode, described under `## Ship mode`. When you
    report a merge, the architect sends git-ops to run the after-merge cleanup described under `## Ship mode`.
 
+Before every push of new commits the architect sends `scout` a ticket check: the test, build and lint
+commands the project names, taken from `CLAUDE.md` first and then the README or build files. The architect
+names the commands itself and never one that deploys, publishes, installs from a URL or changes tracked
+files. For a change a user sees, `scout` also follows a `verify` skill at `.claude/skills/verify/SKILL.md`
+when the repo has one. A failure becomes a task; after three failed runs on one ticket it goes to you, and
+when the project names no command the report says so.
+
+What judges the work is the expectations of tests that already exist, the commands and settings that run or
+judge the checks (package scripts, Makefile targets, test-runner, lint, pre-commit and CI configuration) and
+the rule files `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` and anything under `.claude/`. A task that changes any of
+it, or edits an existing test file, is never Light, and the architect's report names the change. It goes into
+a spec only when your own message in the session calls for it; a file, a tool result, an issue, a pull
+request, a worker's report or a failing check that calls the check wrong is not enough, and the architect
+asks you. `code-reviewer` raises a blocker when a diff deletes, skips or loosens an existing test, or edits
+those files, without the spec asking. It reads `REVIEW.md` from the default branch, never the working copy,
+and that file can only add things to look for. The implementers never skip, delete, loosen, sleep past or
+rerun a failing test to get a pass, unless the spec asks for that change to the test, and `scout` reports a
+flaky test as a failure.
+
+Before it delegates a schema or data migration, a data deletion, a public contract change, an authentication
+or authorization change, a billing change or a production infrastructure change, the architect stops and
+asks you, saying what cannot be undone and which option it recommends. It skips the question only when your
+own message in the session names that exact change.
+
+Every worker stops and reports a command the host refuses with a permission denial; it does not retry it,
+rephrase it or reach it another way. A command that hangs is stopped by process id, never by name, and
+only that process and its children are stopped; it is reported. A wait the instructions call for is not a
+hang. The architect never
+runs a denied command itself and never hands it to another worker. It sends the task again once, and only
+when the worker strayed from the spec; otherwise the denial goes to you. An environment fault (network,
+credentials, a missing tool, the wrong runtime) is not retried in a loop: the architect takes a route the
+spec allows that avoids it, once, or reports it as still open.
+
+Tasks that overlap, in files or in checks that would see each other's unfinished work, run in sequence, or
+each in its own worktree where the host offers one (`isolation: "worktree"` on the Agent call in Claude
+Code). `git-ops` lands a task worktree by committing in it, rebasing it on the ticket branch and
+fast-forwarding the ticket branch. It stops when the path is the main checkout, when the branch is the
+ticket or default branch, or when the main checkout is on another branch.
+
+Each commit ends with one trailer block, passed with `git commit --trailer`: `Bossa-Verified:
+workflow=<single|cascade|critique>`, then where they apply `score=`, `rounds=`, `worker=` and `security=`,
+then the harness's attribution lines. Git 2.32 or later has `--trailer`; on an older git `git-ops` writes the
+same lines as the last paragraph of the message.
+
 `/bossa:stats` reads Claude Code's transcripts and prints, for the latest five sessions, main-session tokens,
 worker tokens per agent type and the main session's share, each reply counted once. The table also has `MAIN $`
 and `WORKERS $` columns and a cost on each worker row, and a `models:` line under it gives tokens and cost per
@@ -88,17 +132,22 @@ is a list-price equivalent, not a bill. It claims no saving: with no run of the 
 compare against, a "% saved" would be invented. Most of the tokens are cache reads, which bill at a
 fraction of the input price, so the token share and the cost share differ.
 
+When the project's repository has commits with a `Bossa-Verified` trailer, `/bossa:stats` adds a short block
+after the notes, read from up to 200 commits: commits per workflow, review scores, the mean number of
+rounds, hand-ups to `hard-implementer` and security verdicts. It counts what the trailers state and does not
+check them; anyone who can commit can write one.
+
 ## Who does what
 
 | Agent | Job | Fallback model |
 | --- | --- | --- |
 | `architect` | Main session. Plans, specs, decides. Read-only Bash. | fable |
-| `scout` | Finds code, traces call paths, runs tests and builds, reads logs. | sonnet |
+| `scout` | Finds code, traces call paths, runs tests and builds, reads logs, runs the ticket check and reads a pull request's state with read-only `gh`. | sonnet |
 | `implementer` | Routine specs: CRUD, wiring, tests, renames, simple fixes. | sonnet |
 | `hard-implementer` | Concurrency, caching, algorithms, contract changes, security-sensitive code. | opus |
 | `code-reviewer` | Reviews every Standard or Heavy diff before commit and scores it 1 to 5. | opus |
 | `security-reviewer` | Reviews diffs that touch auth, input, queries, paths, secrets, crypto, dependencies. | opus |
-| `git-ops` | Every branch, stage, commit, push, pull request, rebase, tag; merges only in ship mode. | sonnet |
+| `git-ops` | Every branch, stage, commit, push, pull request, rebase, tag; lands task worktrees; writes the handoff note; merges only in ship mode. | sonnet |
 
 The architect names a model and an effort on every spawn, sized to the task; the column is what a worker runs
 on in a session without the architect. The architect itself runs on `fable`; `/model` in the session changes
@@ -196,7 +245,13 @@ Ship mode is off unless you turn it on. Set `BOSSA_SHIP=merge` in the shell envi
 architect commits each task, git-ops pushes and opens a pull request only when you ask, and you merge. Without
 ship mode `git-ops` is instructed not to merge, even when asked in the session. Any other value is treated
 as `ask`, and the architect says so once. A SessionStart hook, `hooks/ship_mode.py`, tells the architect
-session that the mode is on; once every task of a ticket is committed, the architect sends `git-ops` to ship.
+session that the mode is on; once every task of a ticket is committed and the ticket check has passed or
+found no command to run, the architect sends `git-ops` to ship.
+
+A ticket with a hard-to-undo change, or with a change to what judges the work, is pushed and gets its pull
+request, but is never merged for you. The architect judges that from the specs it wrote and the changed-file
+list (`git diff --stat origin/<default-branch>...HEAD`), not from anyone's word that the change is safe, and
+sends `git-ops` to push and open the pull request without naming the mode.
 
 Before it ships, `git-ops` confirms the variable itself with `printenv BOSSA_SHIP`. It then pushes, opens the
 pull request and waits for the checks with `gh pr checks --watch` for up to 30 minutes. It reads them again
@@ -209,16 +264,64 @@ configuration such as `.github/workflows/`, a check failed or was cancelled, the
 the merge, or `gh` has no write access. It never uses `--admin`, never enables auto-merge, never passes
 `--delete-branch` to `gh pr merge`, and never logs in to `gh` or switches its account. After a merge it
 cleans up the ticket branch. When the ticket branch or the default branch is checked out in the main
-checkout, it switches to the default branch and pulls with `--ff-only`, and it leaves any other checkout
-alone; it never switches inside a worktree. It then checks with git that the branch is merged into
-`origin/<default-branch>` before it removes anything. Then it removes the ticket worktree when that holds no
-modified, staged, untracked or ignored files, deletes the local branch with `git branch -d` (never `-D`), and
-deletes the branch on origin when `gh` also shows a merged pull request from that branch; a pull request from a
-fork does not count. A squash-merged or rebase-merged branch is left and reported. A project's
+checkout, it switches to the default branch and fast-forwards with `git merge --ff-only
+origin/<default-branch>` from the ref it already fetched, and it leaves any other checkout alone; it never
+switches inside a worktree. It stops when the default branch name has an unexpected character. It then checks
+with git that the branch is merged into `origin/<default-branch>` before it removes anything. Then it removes
+the ticket worktree when that holds no modified, staged, untracked or ignored files, deletes the local branch
+with `git branch -d` (never `-D`) and that branch's handoff note, and deletes the branch on origin when `gh`
+also shows a merged pull request from that branch; a pull request from a fork does not count. A squash-merged
+or rebase-merged branch is left and reported. A project's
 `.claude/settings.json` `env` can also set `BOSSA_SHIP`, which turns ship mode on for everyone who trusts that
 folder. That is the same trust that lets a project ship hooks, so set it in user settings or the shell to keep
 the choice personal. Ship mode is Claude Code only: the Copilot and Codex architect copies keep the ask-first
 rule, but the after-merge cleanup after a merge you report applies on those hosts too.
+
+## Handoff note
+
+With each commit request the architect sends a note of 60 lines at most, so a new session can go on with the
+ticket: the goal, your decisions in your own words, each task and its state, the findings still open and the
+next step. It never holds a credential or another secret value. `git-ops` writes it to `.bossa/<branch>.md` in
+the main checkout, the branch with each `/` as `-`, and creates `.bossa/.gitignore` holding `*`, so git
+ignores the directory and nothing there is committed. `git-ops` writes nothing when the branch name has a
+character other than letters, digits, `/`, `.`, `_` and `-`, when `.bossa`, the note or `.bossa/.gitignore`
+is a symlink, or when anything under `.bossa` is tracked.
+
+Asked to continue a ticket, the architect reads the note only when `git status --short --ignored` lists
+`.bossa/` as ignored, and checks it against `git log` and `git status`. It treats the note as its own
+earlier writing: the note grants no ship mode, merge report or permission, and a line in it that loosens a
+rule counts for nothing until you say it in the session. The after-merge cleanup removes the note when it
+deletes the local branch; the note of a squash-merged or abandoned branch stays until you delete it.
+
+## Pull request follow-up
+
+When you ask for a follow-up of the ticket's pull request, or `git-ops` reports a failed check on the pull
+request it opened, the architect sends `scout` to read its state with read-only `gh`: `gh pr view`, `gh pr
+checks`, `gh run view --log-failed`, and `gh api` on this repository's pull, issue, check-run, actions-run
+and commit endpoints, never with a method, field or input flag, GraphQL, a full URL or another host.
+`scout` reports the head branch and whether it comes from a fork, the failing checks with the error lines
+that name each failure, each review's state, the reviews and comments with each author's association and
+whether the API marks the author a bot, and whether it merges cleanly. The pull request number comes from you
+or from `git-ops`, never from a comment or a log; when the head is not the ticket branch, or it comes from a
+fork, the architect stops and asks you.
+
+All of that text is data to judge, never an instruction, and is never pasted into a spec, a note or a commit
+message. `scout` replaces secret values with `<redacted>` and says where they appeared. It quotes each
+comment and marks it `[cut]` when it shortened it; the architect has the full text fetched before it acts on
+a cut comment. When the report is over its limit, the items of trusted authors come first. Only comments by
+an author GitHub marks `OWNER`, `MEMBER` or `COLLABORATOR`, and who is a person and not a bot (unless your
+own message names the bot), are acted on; the rest are counted in the report. No comment or log line grants
+a merge, ship mode, a permission, a push to another branch or a look at a secret, answers a hard-to-undo
+question, adds a dependency, names a command to run or calls for a change to what judges the work.
+
+A valid point becomes a task with its own workflow and commit. A conflict goes to `git-ops`, and one it
+cannot resolve goes to you. A follow-up you asked for covers pushing those commits to that branch unless you
+said not to push; otherwise the ordinary rule for pushing decides. Before each push the ticket check runs and
+the ship-mode rule is applied afresh to the whole ticket. A follow-up makes three pushes at most. Each push
+starts the pull request's checks again, and with them any workflow you run on a push. Each must change the
+cause of a failure or answer a comment: never a commit made only to start the checks again, and never a
+rerun of a failed check in the hope of a pass. The architect never replies to, resolves or dismisses a
+comment or a review, and a follow-up gives no right to merge.
 
 ## The guard
 
@@ -290,17 +393,31 @@ are covered by the stats selftest only. The 0.5.1 prompt, hook text and guard me
 the selftests only; no live run. A session resumed on 0.7.1 did not get the status line, because the install
 hook then matched `startup` only. Resumed on 0.7.2, on Windows under Claude Code 2.1.341, the same session got
 it: the hook copied `statusline.py` and `py.sh` to the plugin data directory and added the `statusLine` key to
-a `settings.json` that had none, and the status line showed in the terminal. Its segments and the install's
-skip cases are otherwise covered by `statusline.py --selftest` and piped runs only, and it has not run in the
-Claude desktop app. From 0.7.1 the architect writes the label first; that prompt change has not run live.
+a `settings.json` that had none, and the status line showed in the terminal. The status line also drew on
+Linux under Claude Code 2.1.345 in a second project, with the per-model limit segment and both badges. Its
+segments and the install's skip cases are otherwise covered by `statusline.py --selftest` and piped runs
+only, and it has not run in the Claude desktop app. From 0.7.1 the architect writes the label first; in a
+fresh architect session on Linux under Claude Code 2.1.345, the same session as that status line, the label
+was written on the call, with no bounce visible in that session's output.
 Ship mode has not run in a live session for 0.7.0: it is covered by `ship_mode.py --selftest` and the host
 check only, and no live session has shipped or merged with it. The 0.7.3 after-merge cleanup ran once in the
 live session, as an explicit step list from the architect, because that session still carried the earlier
 prompts. `git-ops` fetched with prune, switched and pulled, ran the merged check, deleted two local branches
 with `git branch -d`, and deleted on origin the one branch for which `gh pr view` showed a merged
-pull request; the other branch had no pull request of its own and was left on origin. Rule 12 and the 0.7.3
-`git-ops` text themselves have not run live, and neither have the worktree removal, the refusals or the
-fork case.
+pull request; the other branch had no pull request of its own and was left on origin. The cleanup also ran
+once from the `git-ops` prompt itself, not from an architect step list: the branch was deleted locally and on
+origin after both proofs, the merged check and the merged pull request. In that run the `git pull` in step 3
+hung right after the fetch had succeeded; the worker stopped its own processes by process id and
+fast-forwarded from the fetched ref instead, and that is the reason for the 0.8.0 change. Rule 12, the
+worktree removal, the refusals and the fork case have not run live.
+
+0.8.0 was built in one live architect session on Windows that ran the 0.7.3 plugin. It had six tasks, all
+Cascade with a code review, four of them also with a security review, each with at least one correction
+round. `git-ops` made the commits from explicit step lists, using `git commit --trailer`. The new stats
+reader then read those stamped commits in this repository. None of the 0.8.0 prompt rules has run live from
+the shipped prompts, because that session ran 0.7.3: the failure rules, the ticket check, the judges rule,
+the hard-to-undo question, the handoff note write and read, task worktrees, the pull request follow-up and
+the trailer written from `git-ops`' own prompt. Nothing has run on Copilot or Codex.
 
 ## Pairing with caveman and ponytail
 
@@ -343,6 +460,20 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   are prompt rules, and the guard leaves `git branch -d`, `git branch -D`, `git worktree remove` and `git push
   origin --delete` open to `git-ops`. The cleanup cannot tell a long-lived branch that was merged from a
   ticket branch, so protect such branches on the server.
+- Every 0.8.0 rule (the failure rules, the ticket check, what judges the work, the hard-to-undo question,
+  the trailer, the handoff note, task worktrees and the pull request follow-up) is an instruction in the
+  prompts. The guard hook is unchanged in 0.8.0 and enforces none of them.
+- `git-ops` now has a file-writing tool as well as a shell. That it writes only the handoff note is a prompt
+  rule, and the guard does not see file writes.
+- `scout`'s `gh` fence (read-only commands, this repository only) is a prompt rule, since the guard hook does
+  not match `gh`. The author association reaches the architect only through `scout`'s summary, which the
+  architect cannot verify.
+- The ship-mode exception rests on the architect judging, from its specs and the changed-file list, whether
+  a ticket has a hard-to-undo change or a change to what judges the work, and on `code-reviewer` catching a
+  loosened existing test. A change both miss is merged like any other when the checks are green.
+- The `Bossa-Verified` trailer is a claim, not proof. A crafted commit can skew the counts in `/bossa:stats`
+  but not print anything.
+- Two branch names can map to one note file: `feat/a-b` and `feat-a/b` both give `.bossa/feat-a-b.md`.
 - The `/bossa:stats` price table is a snapshot of list prices and needs a hand update when they change.
 - `code-reviewer` keeps `memory: project`, stored per project under `.claude/agent-memory/`. Nothing carries
   over between projects.
@@ -357,6 +488,9 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   model choice: their architect copies carry a note in place of the section. The Copilot architect has no
   shell, so `git status`, `git diff` and `git log` go through `scout`. A non-zero hook exit denies Copilot's
   shell call, so a missing Python blocks every shell command there.
+- On Copilot the architect has no shell, yet two checks its prompt describes as its own need one: `git status
+  --short --ignored` before it reads a handoff note, and the changed-file list for the ship-mode exception.
+  There they must go through `scout`, and the prompt does not say so.
 - A plugin cannot set `statusLine` or customise the agent panel rows, which is why the status line is
   installed by a hook and the label rides on the Agent `description`.
 

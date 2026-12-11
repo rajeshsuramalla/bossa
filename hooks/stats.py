@@ -15,8 +15,10 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -88,6 +90,22 @@ PRICES: Dict[Tuple[str, str], Price] = {
     for family in families
     for version in versions
 }
+# ponytail: fixed 200-commit window and 5 second limit, no flag to widen either
+TRAILER_COMMITS = 200
+GIT_TIMEOUT_SECONDS = 5
+TRAILER_KEY = "Bossa-Verified"
+# The leading NUL starts one record per commit, so a commit is never split or merged.
+TRAILER_FORMAT = "%%x00%%(trailers:key=%s,valueonly)" % TRAILER_KEY
+MAX_INTEGER_DIGITS = 2
+MAX_VALUE_LENGTH = 20
+WORKFLOWS = ("single", "cascade", "critique", "none")
+WORKERS = ("implementer", "hard-implementer", "scout", "git-ops")
+SECURITY_VALUES = ("pass", "notes", "fail")
+HARD_WORKER = "hard-implementer"
+ENUM_KEYS = {"workflow": WORKFLOWS, "worker": WORKERS, "security": SECURITY_VALUES}
+RANGE_KEYS = {"score": (1, 5), "rounds": (1, 99)}
+# Only ASCII letters, digits and '-' can match, so control and escape characters never pass.
+TRAILER_TOKEN = re.compile(r"([a-z]+)=([A-Za-z0-9-]{1,%d})" % MAX_VALUE_LENGTH)
 LONG_PROMPT_KEY = ("haiku", "5.5")
 LONG_PROMPT_PRICE: Price = (0.50, 0.625, 1, 0.05, 2.50)
 # Family and version, then only a name end, space, -YYYYMMDD, -v<digit>, @, [ or : may follow.
@@ -387,6 +405,119 @@ def render_table(report: dict) -> str:
     return "\n".join([format_row(r) for r in rows] + footer)
 
 
+def _trailer_fields(line: str) -> Dict[str, object]:
+    """Return the valid known key=value tokens of one trailer line, the first of each key."""
+    fields: Dict[str, object] = {}
+    for token in line.split(" "):
+        found = TRAILER_TOKEN.fullmatch(token)
+        # The first valid token for a key wins, so a malformed earlier one does not shadow it.
+        if not found or found.group(1) in fields:
+            continue
+        key, value = found.groups()
+        if key in ENUM_KEYS and value in ENUM_KEYS[key]:
+            fields[key] = value
+        elif key in RANGE_KEYS and value.isdigit() and len(value) <= MAX_INTEGER_DIGITS:
+            low, high = RANGE_KEYS[key]
+            if low <= int(value) <= high:
+                fields[key] = int(value)
+    return fields
+
+
+def _stamp(record: str) -> Optional[Dict[str, object]]:
+    """Return the fields of a commit's first trailer line with a valid workflow, else None."""
+    for line in record.split("\n"):
+        fields = _trailer_fields(line.rstrip("\r"))
+        if "workflow" in fields:
+            return fields
+    return None
+
+
+def summarize_trailers(records: Iterable[str]) -> dict:
+    """Count the commits whose record holds a Bossa-Verified line with a valid workflow."""
+    workflows: Counter = Counter()
+    scores: Counter = Counter()
+    security: Counter = Counter()
+    rounds: List[int] = []
+    stamped = hard = 0
+    for record in records:
+        fields = _stamp(record)
+        if fields is None:
+            continue
+        stamped += 1
+        workflows[fields["workflow"]] += 1
+        if "score" in fields:
+            scores[fields["score"]] += 1
+        if "rounds" in fields:
+            rounds.append(fields["rounds"])
+        if fields.get("worker") == HARD_WORKER:
+            hard += 1
+        if "security" in fields:
+            security[fields["security"]] += 1
+    return {
+        "stamped": stamped,
+        "workflows": dict(workflows),
+        "scores": dict(scores),
+        "rounds_mean": sum(rounds) / len(rounds) if rounds else None,
+        "hard_implementer": hard,
+        "security": dict(security),
+    }
+
+
+def read_trailer_records(project: str) -> Optional[List[str]]:
+    """Return one Bossa-Verified record per recent commit of the repository, or None on failure."""
+    command = [
+        "git", "-c", "log.showSignature=false", "log", "-n", str(TRAILER_COMMITS),
+        "--format=" + TRAILER_FORMAT,
+    ]
+    try:
+        done = subprocess.run(
+            command, capture_output=True, timeout=GIT_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+            cwd=project,
+        )
+        if done.returncode != 0:
+            return None
+        return done.stdout.decode("utf-8", errors="replace").split("\x00")
+    except (OSError, subprocess.SubprocessError):
+        # An absent repository or git is normal for this optional block, so it stays silent.
+        return None
+
+
+def render_verification(summary: dict) -> str:
+    """Format the summary as up to four lines of numbers and fixed words, or '' when empty."""
+    if not summary["stamped"]:
+        return ""
+
+    def counts(table: dict, order: Iterable[object], joiner: str) -> str:
+        return ", ".join(joiner % (key, table[key]) for key in order if table.get(key))
+
+    lines = ["%s trailers (up to %d commits): %d; %s" % (
+        TRAILER_KEY, TRAILER_COMMITS, summary["stamped"],
+        counts(summary["workflows"], WORKFLOWS, "%s %d"),
+    )]
+    if summary["scores"]:
+        lines.append("review score: " + counts(summary["scores"], range(1, 6), "%d x%d"))
+    extras = []
+    if summary["rounds_mean"] is not None:
+        extras.append("rounds mean %.1f" % summary["rounds_mean"])
+    if summary["hard_implementer"]:
+        extras.append("%s %d" % (HARD_WORKER, summary["hard_implementer"]))
+    if extras:
+        lines.append("; ".join(extras))
+    if summary["security"]:
+        lines.append("security: " + counts(summary["security"], SECURITY_VALUES, "%s %d"))
+    return "\n".join(lines)
+
+
+def verification_block(project: str) -> str:
+    """Return the verification block for the project's repository, or '' on any problem."""
+    try:
+        if not os.path.isdir(project):
+            return ""
+        return render_verification(summarize_trailers(read_trailer_records(project) or []))
+    except Exception:  # noqa: BLE001 - an optional block must never break the report
+        return ""
+
+
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Token split between main session and workers.")
     parser.add_argument("--project", default=os.getcwd(), help="project directory (default: cwd)")
@@ -417,7 +548,11 @@ def main(argv: List[str]) -> int:
             file=sys.stderr,
         )
         return EXIT_NO_SESSIONS
-    print(json.dumps(report, indent=2) if args.json else render_table(report))
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return EXIT_OK
+    block = verification_block(args.project)
+    print(render_table(report) + ("\n" + block if block else ""))
     return EXIT_OK
 
 
@@ -457,9 +592,15 @@ def _fake_projects(root: Path) -> None:
     os.utime(projects / "bbbbbbbb-2222.jsonl", (1000, 1000))
 
 
-def _run(argv: List[str]) -> Tuple[int, str, str]:
+def _run(argv: List[str], reader: Optional[dict] = None) -> Tuple[int, str, str]:
+    """Run main with the git reader replaced by mock settings, by default no commits."""
+    from unittest import mock
+
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    # The git call is not part of the selftest, so no table run depends on this repository.
+    settings = {"return_value": []} if reader is None else reader
+    patched = mock.patch.object(sys.modules[__name__], "read_trailer_records", **settings)
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patched:
         code = main(["stats.py"] + argv)
     return code, out.getvalue(), err.getvalue()
 
@@ -669,6 +810,101 @@ def _priced_checks(root: Path, check: Callable[[str, object, object], None]) -> 
     ))
 
 
+def _trailer_checks(check: Callable[[str, object, object], None]) -> None:
+    """Parse trailer lines by shape: valid, invalid, hostile and mixed."""
+    full = summarize_trailers([
+        "workflow=cascade score=4 rounds=3 worker=hard-implementer security=notes"
+    ])
+    want = {
+        "stamped": 1, "workflows": {"cascade": 1}, "scores": {4: 1}, "rounds_mean": 3.0,
+        "hard_implementer": 1, "security": {"notes": 1},
+    }
+    check("full trailer", full, want)
+    for name in WORKFLOWS:
+        check("workflow " + name, summarize_trailers(["workflow=" + name])["workflows"], {name: 1})
+    bare = summarize_trailers(["workflow=none"])
+    check("workflow none is counted", (bare["stamped"], bare["rounds_mean"], bare["scores"]),
+          (1, None, {}))
+    check("missing workflow", summarize_trailers(["score=5 rounds=2"])["stamped"], 0)
+    check("bad workflow", summarize_trailers(["workflow=maybe"])["stamped"], 0)
+    for bad in ("0", "6", "-1", "x", "", "2.5", "\u0661"):
+        check("score %r ignored" % bad, summarize_trailers(["workflow=single score=" + bad]), {
+            **summarize_trailers(["workflow=single"]),
+        })
+    for value, mean in (("100", None), ("1.5", None), ("99", 99.0)):
+        got = summarize_trailers(["workflow=single rounds=" + value])["rounds_mean"]
+        check("rounds %s" % value, got, mean)
+    unknown = summarize_trailers(["workflow=single color=red extra worker=nobody security=ok"])
+    check("unknown key and values ignored", unknown, summarize_trailers(["workflow=single"]))
+    twice = "workflow=single workflow=cascade score=2 score=5 rounds=4 rounds=8"
+    dupes = summarize_trailers([twice])
+    check("first duplicate wins", (dupes["workflows"], dupes["scores"], dupes["rounds_mean"]),
+          ({"single": 1}, {2: 1}, 4.0))
+    hostile = summarize_trailers(["\x1b]0;evil\x07 workflow=cascade score=5\x1b[2J rounds=2\x00"])
+    check("control characters drop their token", hostile["workflows"], {"cascade": 1})
+    check("control characters never reach a value", (hostile["scores"], hostile["rounds_mean"]),
+          ({}, None))
+    check("escape inside workflow", summarize_trailers(["workflow=single\x1b[31m"])["stamped"], 0)
+    check("empty input", summarize_trailers([]), summarize_trailers(["", "  ", "garbage"]))
+    check("empty summary renders nothing", render_verification(summarize_trailers([])), "")
+    mixed = summarize_trailers([
+        "workflow=single rounds=1 score=5", "", "workflow=cascade rounds=2 worker=hard-implementer",
+        "workflow=critique score=5 security=pass", "workflow=none rounds=4", "rounds=9",
+    ])
+    check("mean over lines that carry rounds", mixed["rounds_mean"], 7 / 3)
+    check("stamped excludes lines without workflow", mixed["stamped"], 4)
+    check("score histogram", mixed["scores"], {5: 2})
+    check("hard implementer count", mixed["hard_implementer"], 1)
+    check("verification block", render_verification(mixed), "\n".join([
+        "Bossa-Verified trailers (up to %d commits): 4; single 1, cascade 1, critique 1, none 1"
+        % TRAILER_COMMITS,
+        "review score: 5 x2",
+        "rounds mean 2.3; hard-implementer 1",
+        "security: pass 1",
+    ]))
+    only = render_verification(summarize_trailers(["workflow=single"]))
+    check("block with workflow only is one line", len(only.splitlines()), 1)
+    single = summarize_trailers(["workflow=single"])
+    for key in ("score", "rounds"):
+        huge = summarize_trailers(["workflow=single %s=%s" % (key, "9" * 5000)])
+        check("5000-digit %s ignored" % key, huge, single)
+    check("maybe then single", summarize_trailers(["workflow=maybe workflow=single"]), single)
+    two = summarize_trailers(["workflow=single score=2\nworkflow=cascade score=5"])
+    check("two lines in a record count once", (two["workflows"], two["scores"]),
+          ({"single": 1}, {2: 1}))
+    later = summarize_trailers(["score=5\nworkflow=single"])
+    check("a later line can carry the stamp", later["workflows"], {"single": 1})
+    for separator in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+        pair = summarize_trailers(["x" + separator + "workflow=single"])
+        check("separator %r is not a line end" % separator, pair["stamped"], 0)
+        both = summarize_trailers(["workflow=single" + separator + "workflow=cascade"])
+        check("separator %r never adds a commit" % separator, both["stamped"] <= 1, True)
+    crlf = summarize_trailers(["security=pass\r\nworkflow=single score=4\r\n"])
+    check("CRLF line ends parse", (crlf["workflows"], crlf["scores"]), ({"single": 1}, {4: 1}))
+    check("two commits count twice", summarize_trailers(["workflow=none", "workflow=none"])
+          ["stamped"], 2)
+
+
+def _wiring_checks(root: Path, check: Callable[[str, object, object], None]) -> None:
+    """Check how main prints, hides or survives the verification block."""
+    project = root / "proj"
+    project.mkdir()
+    argv = ["--project", str(project)]
+    stamped = {"return_value": ["workflow=single score=5"]}
+    base = _run(argv)
+    check("no records, table alone", base[0], EXIT_OK)
+    block = "Bossa-Verified trailers (up to %d commits): 1; single 1\nreview score: 5 x1"
+    want = base[1] + block % TRAILER_COMMITS + "\n"
+    check("stamped record appends the block", _run(argv, stamped)[1], want)
+    check("reader failure returns None", _run(argv, {"return_value": None})[1], base[1])
+    broken = _run(argv, {"side_effect": RuntimeError("boom")})
+    check("reader exception leaves the table", (broken[0], broken[1]), (EXIT_OK, base[1]))
+    plain = _run(argv + ["--json"])[1]
+    check("json carries no verification", _run(argv + ["--json"], stamped)[1], plain)
+    absent = _run(["--project", str(root / "priced")], stamped)[1]
+    check("no block for a project not on disk", "Bossa-Verified" in absent, False)
+
+
 def selftest() -> int:
     """Build fake transcripts in a temp dir and check the computed numbers."""
     failures: List[str] = []
@@ -687,12 +923,14 @@ def selftest() -> int:
         try:
             _selftest_checks(root, check)
             _priced_checks(root, check)
+            _wiring_checks(root, check)
         finally:
             if saved is None:
                 os.environ.pop(CONFIG_DIR_VARIABLE, None)
             else:
                 os.environ[CONFIG_DIR_VARIABLE] = saved
         _cost_checks(check)
+        _trailer_checks(check)
         check("directory encoding", encode_project("/home/a.b/c_d-e"), "-home-a-b-c-d-e")
         check("locate misses cleanly", locate_projects_dir(root / "nope", root), None)
     if failures:
