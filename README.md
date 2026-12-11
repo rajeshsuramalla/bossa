@@ -149,8 +149,9 @@ separately, Claude Haiku 5.5's higher prices for prompts over 100,000 tokens app
 is doubled. Not counted: US-only routing, web search fees and any discount. A model missing from the table
 shows as `$?` and is left out of the sums. A subscription plan is not billed per token, so there the figure
 is a list-price equivalent, not a bill. It claims no saving: with no run of the same ticket without bossa to
-compare against, a "% saved" would be invented. Most of the tokens are cache reads, which bill at a
-fraction of the input price, so the token share and the cost share differ.
+compare against, a "% saved" would be invented. `hooks/compare.py` makes the missing run for one ticket; see
+`## Compare with a single agent`. Most of the tokens are cache reads, which bill at a fraction of the input
+price, so the token share and the cost share differ.
 
 When the project's repository has commits with a `Bossa-Verified` trailer, `/bossa:stats` adds a short block
 after the notes, read from up to 200 commits: commits per workflow, review scores, the mean number of rounds,
@@ -353,6 +354,113 @@ description: Build the service and check what a change touches. Use before pushi
 This repository's own skill, `.claude/skills/verify/SKILL.md`, is a second example, for a project whose
 checks are selftests.
 
+## Compare with a single agent
+
+`hooks/compare.py` answers one question for one ticket: what does the work cost with `bossa:architect`, and
+what does the same work cost with a single agent? It runs the ticket twice with headless `claude -p`, once
+per arm, each in its own clone, and prints the two results side by side. It measures; it claims no saving,
+and one run per arm is one sample.
+
+Run it by hand from a terminal. It is not a slash command, because a run can take long and spends money, and
+each arm is an unattended agent session with your own rights. It is Claude Code only and needs `git`,
+`claude` on the PATH and the same Python as the hooks. Read the compare bullets under `## Limits` before the
+first run.
+
+```
+sh hooks/py.sh compare.py --repo ../myapp --branch main --prompt-file ticket.md \
+  --check "python -m pytest -q" --max-budget-usd 5 --allow "Bash(git switch *)" \
+  --allow "Bash(git add *)" --allow "Bash(git commit *)" --allow "Bash(python -m pytest *)" \
+  --workdir ../compare-run1
+```
+
+Start with narrow rules: the DENIALS column counts what a run was refused, `<arm>.json` lists the refused
+commands, and a denied run did less work.
+
+The flags, the first four required:
+
+- `--repo PATH`: the git repository to clone from.
+- `--prompt-file FILE`: the ticket text, the same for both arms.
+- `--check "COMMAND"`: a command that exits 0 when the ticket is done.
+- `--max-budget-usd N`: the cap for each arm, handed to the CLI as its own `--max-budget-usd`.
+- `--branch NAME`: clone that branch only; it also becomes the clone's `origin/HEAD`.
+- `--model ALIAS`: the main model of both arms, `fable` by default. It also sets the architect's model; the
+  architect still picks each worker's model within `BOSSA_LEVEL`.
+- `--permission-mode MODE`: `acceptEdits`, `auto` or `dontAsk`; `acceptEdits` by default.
+- `--allow RULE`: a permission rule handed to the CLI as `--allowedTools`, repeatable, for the commands the
+  run needs, such as the test command. A denied command is counted under DENIALS.
+- `--arm single|bossa|both`: which arm to run; `both` by default.
+- `--workdir DIR`: where the clones and results go; a new temp directory by default.
+- `--selftest`: runs the built-in cases with a stub in place of `claude`.
+
+For each arm, `single` first and then `bossa`, the script:
+
+1. clones `--repo` into `<workdir>/<arm>` with `--no-hardlinks` (and `--branch NAME --single-branch` when
+   given, after which `origin/HEAD` is set to that branch), then sets `origin` to
+   `no-remote://disabled-by-bossa-compare` for fetch and push;
+2. runs the check once before anything else: the base result;
+3. runs `claude -p` in the clone with the ticket text on stdin, followed by a paragraph that says the run is
+   unattended and must not push or open a pull request;
+4. runs the check again.
+
+Both arms get `--output-format json`, the same `--model`, `--permission-mode`, `--max-budget-usd` and
+`--allowedTools` rules, and `BOSSA_SHIP=ask` in the environment. The single arm adds `--disallowedTools
+Agent`; the bossa arm adds `--agent bossa:architect`. The bossa arm runs the plugin installed in Claude Code,
+not the checkout the script is run from. Both arms load your own settings, plugins and hooks alike.
+
+It refuses with exit 2, before anything is cloned or spent, when `--repo` is not a git repository; the prompt
+file is missing or empty; `--check` holds no command; the cap is not a number above 0; `claude` is not found;
+`--workdir` exists and is not an empty directory, or is inside `--repo`, also through a link; or a `--allow`,
+`--model` or `--branch` value is empty or starts with `-`, so that it cannot be read as a flag of the CLI.
+`bypassPermissions` cannot be selected, and the script never passes a flag that skips permissions. A
+`--allow` value that holds one of those flag names without a leading dash is not refused with exit 2: it
+fails that arm before the CLI is launched.
+
+The table has one row per arm, with the columns `ARM CHECK BASE COST TOKENS WORKERS TIME DENIALS`:
+
+- CHECK and BASE are the check after and before the run: `pass`, `fail(N)` with the exit code, or `error`
+  when the program cannot be started. A base `error` fails the arm before anything is spent. Both show `?`
+  for a check that did not run, as when the arm failed before the checks.
+- COST is the CLI's own `total_cost_usd`, which covers the workers. `/bossa:stats` prices tokens from its
+  list-price table instead; in two probe calls on Haiku the two agreed to four decimals.
+- TOKENS is the sum over the CLI's per-model usage, and WORKERS the number of subagents spawned.
+- TIME is the wall-clock time of the `claude` call only, measured by the script; the clone and the two checks
+  are not in it. With workers running in the background the CLI's turn count and duration describe only the
+  last segment of the call, so the table shows no turn count.
+- DENIALS is the number of permission denials the CLI reports.
+
+An arm with no JSON result shows `?` for cost and tokens. One `models <arm>:` line per arm under the table
+gives the cost per model. Plain-words lines follow the table. They say:
+
+- when both costs are above 0, bossa's cost as a multiple of single's, with the dollar difference. It is a
+  ratio of two runs, not a saving;
+- when the check results differ or one is not `pass`, that the costs are not like for like;
+- when a base check passed, that a pass proves nothing;
+- when the single arm spawned a worker, that it was not a single agent;
+- when an arm had denials, that a denied run did less work;
+- when an arm ended in an error, that its figures are partial.
+
+Always, they say that one run per arm is one sample and where the clones and raw results are kept, and, when
+the bossa arm ran, give the hint `sh hooks/py.sh stats.py --project <workdir>/bossa` for the cost per worker
+type. The exit status is 0 when every requested arm produced a result, 1 when one did not or `result.json`
+could not be written, and 2 for a refused command line.
+
+Writing a ticket and a check for it:
+
+- Nobody can answer a question, so the text must be unambiguous. An architect that stops to ask ends its run.
+- Include no change the architect would stop for as hard to undo; see `## How a ticket flows`.
+- Use a check that fails before the change and passes after it. A base check that passes proves nothing.
+- `--check` is one command run without a shell, split the POSIX way, so a path in it uses forward slashes and
+  a pipe or `&&` does not work.
+- Uncommitted changes in `--repo` are not cloned. To start from an older commit, create a branch there and
+  pass `--branch`.
+
+Nothing is deleted. The workdir keeps the two clones and, per arm, `<arm>.json` (the CLI's raw result),
+`<arm>.err`, `<arm>.base-check.log` and `<arm>.check.log`, and `result.json` for the run, which holds each
+arm's `base_commit`, the clone's HEAD before the agent ran. Each file is created only if it does not exist
+yet. The script counts no commits. To count them, run `git rev-list --count <base_commit>..HEAD` in a kept
+clone, but a git command run in a kept clone runs under that clone's own config, which the agent could have
+written.
+
 ## Pull request follow-up
 
 When you ask for a follow-up of the ticket's pull request, or `git-ops` reports a failed check on the pull
@@ -435,6 +543,7 @@ in by hand (`codex/README.md`, with the hook trust step). Every host file is gen
 | Status line | full | no | no |
 | Spawn labels | full | no | no |
 | Ship mode | full | no | no |
+| Compare script | full | no | no |
 
 ## Tested
 
@@ -498,11 +607,55 @@ ruled invalid: 0 in 0 of 1 commits`. At the end the selftests passed with check_
 142, statusline 58, ship_mode 13, worker_style 11 and stats 149 (135 before). A reviewer fact-checked the
 article notes against the article texts, about 138 statements, and they were corrected.
 
-No 0.9.0 prompt rule has run live: the difficulty stop, `Pre-existing`, candidate rules, the `verify` skill
-read from the default branch and the auto-merge re-read. In this session the architect wrote `invalid=0` by
-hand, not from a shipped prompt. Still not run live from 0.8.0: the ticket check and the judges rule from the
+Until 0.10.0 no 0.9.0 prompt rule had run live; the 0.10.0 text below names the ones that have. When this
+was written, the stop for size or difficulty, candidate rules, the `verify` skill read from the default
+branch and the auto-merge re-read had not run live. In this session the architect wrote `invalid=0` by hand,
+not from a shipped prompt. Still not run live from 0.8.0: the ticket check and the judges rule from the
 architect's own prompt, the hard-to-undo question, task worktrees, the pull request follow-up and reading a
 handoff note back. Nothing was run on Copilot or Codex.
+
+0.10.0 was built in one architect session on Windows under Claude Code 2.1.346. It was the first session to
+run the 0.9.0 prompts for the architect and the workers. It had four tasks, all Cascade: the script, two
+follow-up fixes to it, and these docs. The script had a code review (scored 4) and a security review. It gave
+the first live uses of several 0.9.0 rules from the shipped prompts. Every spec carried the `Why` line. An
+implementer stopped by something outside its change reported `partial` with the exact command and the exact
+text, and did not retry: bossa's own guard had blocked a `git init` and commit it was asked to make in a
+scratch directory. The fault was the architect's spec, and the acceptance step was changed so that no
+repository had to be created. `security-reviewer` returned `changes required`, and the verification line
+carried `invalid=0`. The security review found one high defect, fixed before the commit: a `--allow` or
+`--model` value that began with a dash reached the CLI as a flag of its own. It also led to the disabled
+fetch URL, `--no-hardlinks`, exclusive file creation and output written straight to files. An automated
+review of each of the first two commits flagged a way for a git call in a clone to start a program the agent
+had set up. Three kinds were found in all, each fixed before any push and counted once here: `core.fsmonitor`
+(the security review of the first task); filters, through `git status` (the automated review of the first
+commit, a residue both reviewers had named and the architect had first accepted as a documented limit); and
+transports (the security reviewer named a lazy fetch on `git rev-list` and a flag was added, and the
+automated review of the second commit showed that a per-protocol setting in the clone's config overrides
+that flag). The last fix removed the call altogether, so the script now runs no git in a clone after the
+agent. Git reads a repository's own config on every call, and after the run that config is the agent's to
+write. The docs review was the first live use of the `Pre-existing` label: `code-reviewer` reported one such
+finding, that the README's opening lines word a saving that has not been measured, and the architect left it
+open for the user. That review scored 4, and four of its findings were ruled wrong, because the architect's
+brief to the reviewer left out facts it had given the worker.
+
+Two probe calls and two live runs of the script were made, all on Haiku, for about $0.06 together. A headless
+`claude -p --agent bossa:architect` call spawned its workers and waited for them. In the first live run both
+checks failed, because the architect's check command was itself invalid; that is why the table shows exit
+codes. With workers running in the background, the CLI's turn count and duration described only the last
+segment of the call, which is why the script measures time itself and shows no turn count. The second live
+run used a one-line ticket (create a file holding one word and commit it), with Haiku as the main model of
+both arms. Both checks passed. Single cost $0.0075 in 62 seconds with no worker; bossa cost $0.0152 in 160
+seconds with three workers, 2.03 times single. That is one sample, on a ticket of one line, with a model the
+architect is not meant to run on: it shows bossa's overhead on that one ticket and nothing about a real
+ticket on Fable. The source repository was unchanged after both runs. Both runs predate those changes, and
+their tables had one column more.
+
+Only the selftest covers `origin/HEAD` in a `--branch` clone, the refusal of a workdir reached through a
+link, and every refusal and verdict line, with a stub in place of `claude`. A selftest case reproduced the
+lazy-fetch path the security reviewer named, and the planted program ran until the call was removed. No
+comparison has been run on Fable, on a real ticket, or on Linux or macOS. The seven selftests passed when
+these docs were written: check_hosts 104, architect_guard 142, statusline 58, ship_mode 13, worker_style 11,
+stats 149 and compare 126.
 
 ## Pairing with caveman and ponytail
 
@@ -605,6 +758,31 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   There they must go through `scout`, and the prompt does not say so.
 - A plugin cannot set `statusLine` or customise the agent panel rows, which is why the status line is
   installed by a hook and the label rides on the Agent `description`.
+- `hooks/compare.py` runs in a clone, and the clone is not a sandbox. The sessions run as you, with your
+  settings, hooks, MCP servers, allow rules and environment. `auto` mode or a broad `--allow` rule reaches
+  far beyond the clone. "Do not push" is a line in the prompt. The disabled `origin` stops a fetch or push by
+  accident, but the clone's reflog still names the source path, so an agent that finds it there could edit
+  that repository directly, and a push to that path given in full is not stopped.
+- `--max-budget-usd` is the CLI's own cap and applies to each arm, so `--arm both` can spend twice the
+  figure. Whether the CLI can overshoot it between turns, and whether it counts workers that run in the
+  background, was not tested.
+- `hooks/compare.py` has no timeout. A CLI call or a check that never ends holds the script until you
+  interrupt it, and an interrupted arm leaves no cost record.
+- The check runs on whatever the agents left in the clone, with your full rights and your environment, which
+  the script does not strip, and outside any permission mode. Name a check you would run yourself after an
+  agent edited that repository.
+- The script runs no git command in a clone after the agent, because git reads the clone's own config on
+  every call and that config is the agent's to write. The one thing it runs there is the check. A check that
+  itself calls git in the clone runs under that config too.
+- The two clones and their result files sit side by side, so the second arm can read what the first left.
+- The raw result files can hold whatever the agents printed, secrets included.
+- An agent that is allowed to write outside its clone can tamper with `<arm>.json`, and with the figures the
+  table builds from it.
+- One compare run per arm is one sample. `/bossa:stats` and the compare script state no saving figure, and
+  bossa has no set of tickets to run the script on.
+- The check program's lookup through `shutil.which` has a mocked selftest case; a real `.cmd` on Windows is
+  not covered by the selftest.
+- This repository's own `verify` skill lists six selftests and does not run `compare.py --selftest`.
 
 ## Licence
 
