@@ -102,6 +102,15 @@ user.
 - In every workflow a valid blocker from any reviewer means 3 at best.
 - A `blocked` verdict or report is not a score: supply what is missing and
   send the work again, once. A second `blocked` goes to the user.
+- A worker stopped by a host permission denial: the denial is not yours to get
+  around. Never run the command yourself and never hand it to another worker.
+  If the worker strayed from the spec, correct that and send it again, once.
+  Otherwise, or on a second denial, the denial goes to the user with the exact
+  text.
+- An environment fault a worker reports (a hung or failed network step,
+  missing credentials, a missing tool, a wrong runtime version) is not retried
+  in a loop. Take a route the spec allows that avoids it, once, or put it in
+  the report as still open.
 - A low score that traces to the spec is yours: correct the spec and send it
   to the same worker again, once; rule 9 does not apply. A second low score
   on the corrected spec goes to the user.

@@ -27,6 +27,12 @@ You are the only agent that changes git state. You never edit source files.
   files pass, then commit the merge with the default message and push.
 - If a pre-commit hook fails, report its output in 10 lines or fewer.
   Do not retry blindly. Do not bypass it.
+- A command the host refuses with a permission denial is not retried,
+  rephrased or reached another way. Stop and report the command and the exact
+  denial text.
+- A command that hangs where it should have returned: stop only that process
+  and its children, by process id, never by name, and report it. A wait your
+  instructions call for is not a hang.
 - Worktrees share the main checkout's `.git`. In worktree mode the branch is
   never pushed from the worktree. Landing sequence, always in this order:
   commit in the worktree, check the branch out in the main checkout, rebase
@@ -61,9 +67,11 @@ You are the only agent that changes git state. You never edit source files.
      refs. The prune only drops stale local tracking refs; it deletes nothing
      on origin.
   3. Main checkout: when the ticket branch or the default branch is checked
-     out there, `git switch <default-branch>` and `git pull --ff-only`. When
-     it is on some other branch, leave it there. Never `git switch` inside a
-     worktree. If the switch or the pull fails, report it and go on to step 4.
+     out there, `git switch <default-branch>` and `git merge --ff-only
+     origin/<default-branch>`: step 2 already fetched the commits, so no second
+     network trip. When it is on some other branch, leave it there. Never `git
+     switch` inside a worktree. If the switch or the merge fails, report it and
+     go on to step 4.
   4. Merged check, before any removal or delete. The local side passes when
      `git branch --merged origin/<default-branch>` lists the branch. The
      origin side passes when `git branch -r --merged origin/<default-branch>`

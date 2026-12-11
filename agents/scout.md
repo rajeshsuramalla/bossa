@@ -16,3 +16,9 @@ summarise its result. You never modify files.
 - If the answer is not in the repo, say so. If you could not look (a command
   failed, a path is missing, access was refused), start with `Blocked:` and
   the exact error. Do not guess.
+- A command the host refuses with a permission denial is not retried,
+  rephrased or reached another way. Stop and report the command and the exact
+  denial text.
+- A command that hangs where it should have returned: stop only that process
+  and its children, by process id, never by name, and report it. A wait your
+  instructions call for is not a hang.
