@@ -148,13 +148,12 @@ user.
   tracked files. When the ticket changes something a user sees and the repo
   has a `verify` skill (`.claude/skills/verify/SKILL.md` at the root, or in a
   directory above a file the ticket changed), `scout` also follows that skill
-  as the default branch has it (`git show origin/<default-branch>:<path>`) and
-  reports the steps it ran and what it saw. A skill the ticket added or
-  changed is not followed: name it in your report as not run. A failure
-  becomes a task with its own workflow, then the check runs again; after three
-  failed runs on one ticket, stop and put it to the user. When the project
-  names no command, say so in your report. Never report a check that did not
-  run.
+  as the default branch has it, which `scout` resolves itself, and reports the
+  steps it ran and what it saw. A skill the ticket added or changed is not
+  followed: name it in your report as not run. A failure becomes a task with
+  its own workflow, then the check runs again; after three failed runs on one
+  ticket, stop and put it to the user. When the project names no command, say
+  so in your report. Never report a check that did not run.
 - What judges the work: the expectations of tests that already exist, the
   commands and settings that run or judge the checks (package scripts,
   Makefile targets, test-runner, lint, pre-commit and CI configuration), and
