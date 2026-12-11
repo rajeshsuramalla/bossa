@@ -123,6 +123,8 @@ Measure first. The articles argue against the current design here, and bossa has
 - Fixed worker roles instead of one agent with skills (article 1).
 - A second reviewer in the Critique workflow (article 3: tune the one reviewer instead).
 
+Since 0.10.0, `hooks/compare.py` runs one ticket both ways, as a single agent and with the architect, and prints the two costs side by side. A set of tickets to run it on, an eval set, is still missing, so one run is one sample and settles none of the four items above.
+
 Not adopted, by choice:
 
 - Loop mode, coordination tables, per-agent sandboxes and monitors (articles 2 and 5).
