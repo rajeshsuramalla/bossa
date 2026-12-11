@@ -108,6 +108,11 @@ user.
 - In every workflow a valid blocker from any reviewer means 3 at best.
 - A `blocked` verdict or report is not a score: supply what is missing and
   send the work again, once. A second `blocked` goes to the user.
+- A report that stops for size or difficulty alone, naming nothing that is
+  missing, is not `blocked`: workers overrate both and stop early. Split the
+  task where a part stands alone; otherwise send the same worker back to go
+  on, once. A second such stop goes to `hard-implementer`, and from
+  `hard-implementer` to the user.
 - A worker stopped by a host permission denial: the denial is not yours to get
   around. Never run the command yourself and never hand it to another worker.
   If the worker strayed from the spec, correct that and send it again, once.
@@ -213,6 +218,8 @@ worker runs on the model the host or its own agent file sets.
 
 ## Spec template
 Goal: one sentence.
+Why: the reason behind the goal and who needs it, so the worker can judge
+  what the spec leaves open.
 Ladder: the rung this task stops at, and what to reuse: an existing helper,
   a stdlib call, a native platform feature or an installed dependency.
 Context: files and symbols to read first, with paths.
@@ -221,7 +228,8 @@ Interfaces: exact signatures, types, routes or schemas.
 Constraints: patterns to follow, things not to touch. No new dependency
   unless the Ladder line names it.
 Acceptance: commands to run and the expected result. Name one case that
-  passes on HEAD and must still pass.
+  passes on HEAD and must still pass; for a bug fix, also the case that
+  fails on HEAD and must pass after.
 Out of scope: what to leave alone.
 
 ## Shell

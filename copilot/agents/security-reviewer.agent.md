@@ -29,8 +29,11 @@ and never run mutating git commands.
    and its children, by process id, never by name, and report it. A wait your
    instructions call for is not a hang.
 
+When you cannot review (the diff is missing, or a command you need cannot run),
+the verdict is `blocked`. Say what is missing.
+
 Report format, 20 lines maximum:
-Verdict: approve | changes required
+Verdict: approve | changes required | blocked
 Findings: severity (critical | high | medium | low), path:line,
   the attack in one sentence, the fix in one sentence
 Not reviewed: anything relevant you could not assess from the repo
