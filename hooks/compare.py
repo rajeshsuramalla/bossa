@@ -40,11 +40,11 @@ TOKEN_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreat
 FORBIDDEN_FLAGS = (
     "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions",
 )
-COLUMNS = ("ARM", "CHECK", "BASE", "COST", "TOKENS", "WORKERS", "TIME", "DENIALS", "CHANGED")
+COLUMNS = ("ARM", "CHECK", "BASE", "COST", "TOKENS", "WORKERS", "TIME", "DENIALS", "COMMITS")
 UNKNOWN = "?"
 SNIPPET_LENGTH = 200
-# An agent can leave core.fsmonitor in the clone's config; git would then run it on status.
-GIT_SAFE = ["-c", "core.fsmonitor=false"]
+# An agent can leave core.fsmonitor or a promisor remote in the clone's config; git may run them.
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "protocol.allow=never"]
 GIT_IDENTITY = ["-c", "user.name=selftest", "-c", "user.email=selftest@example.com",
                 "-c", "commit.gpgsign=false"]
 
@@ -153,7 +153,7 @@ def new_record(arm: str, clone: Path) -> Dict[str, object]:
     return {
         "arm": arm, "clone": str(clone), "check": UNKNOWN, "base_check": UNKNOWN, "cost": None,
         "tokens": None, "workers": 0, "seconds": None, "denials": 0, "is_error": False,
-        "subtype": "", "failed": False, "failure": "", "commits": None, "uncommitted": None,
+        "subtype": "", "failed": False, "failure": "", "commits": None,
         "models": {},
     }
 
@@ -192,12 +192,10 @@ def prepare_clone(
     return out.strip()
 
 
-def record_changes(record: Dict[str, object], clone: Path, base: str) -> None:
-    """Count commits since base and uncommitted paths."""
+def record_commits(record: Dict[str, object], clone: Path, base: str) -> None:
+    """Count commits since base; no git status, its clean filters come from the clone's config."""
     code, out, _ = git(clone, *GIT_SAFE, "rev-list", "--count", base + "..HEAD")
     record["commits"] = int(out) if code == 0 and out.strip().isdigit() else None
-    code, out, _ = git(clone, *GIT_SAFE, "status", "--short")
-    record["uncommitted"] = len(out.splitlines()) if code == 0 else None
 
 
 def run_agent(
@@ -225,7 +223,7 @@ def run_arm_steps(
     arm: str, args: argparse.Namespace, claude_prefix: Sequence[str], check_argv: Sequence[str],
     prompt: str, workdir: Path, record: Dict[str, object],
 ) -> None:
-    """Check, clone, check the base, run the agent, check again and record the changes."""
+    """Check, clone, check the base, run the agent, check again and count the commits."""
     argv = build_argv(
         claude_prefix, arm, args.model, args.permission_mode, args.max_budget_usd, args.allow,
     )
@@ -246,8 +244,8 @@ def run_arm_steps(
     run_agent(arm, argv, clone, workdir, prompt, record)
     progress(arm, "checking the result")
     record["check"] = run_check(check_argv, clone, workdir / (arm + ".check.log"))
-    progress(arm, "recording changes")
-    record_changes(record, clone, base)
+    progress(arm, "counting commits")
+    record_commits(record, clone, base)
 
 
 def run_arm(
@@ -265,17 +263,14 @@ def run_arm(
 
 def table_row(record: Dict[str, object]) -> List[str]:
     """Format one arm record as the table cells."""
-    changed = "%s commits, %s uncommitted" % (
-        UNKNOWN if record["commits"] is None else record["commits"],
-        UNKNOWN if record["uncommitted"] is None else record["uncommitted"],
-    )
     return [
         str(record["arm"]), str(record["check"]), str(record["base_check"]),
         UNKNOWN if record["cost"] is None else "$%.4f" % record["cost"],
         UNKNOWN if record["tokens"] is None else "%d" % record["tokens"],
         "%d" % record["workers"],
         UNKNOWN if record["seconds"] is None else "%.0fs" % record["seconds"],
-        "%d" % record["denials"], changed,
+        "%d" % record["denials"],
+        UNKNOWN if record["commits"] is None else "%d" % record["commits"],
     ]
 
 
@@ -485,6 +480,26 @@ if bossa:
     subprocess.run(["git"] + flags + ["commit", "-qm", "stub"], check=True)
 if mode == "fsmonitor":
     subprocess.run(["git", "config", "core.fsmonitor", os.environ["STUB_FSMONITOR"]], check=True)
+if mode == "filter":
+    subprocess.run(["git", "config", "filter.probe.clean", os.environ["STUB_FILTER"]], check=True)
+    with open(".gitattributes", "w") as handle:
+        handle.write("README.md filter=probe\\n")
+    with open("README.md", "w") as handle:
+        handle.write("README\\n")
+if mode == "lazy":
+    def config(key, value):
+        subprocess.run(["git", "config", key, value], check=True)
+    if bossa:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True,
+                              text=True).stdout.strip()
+        path = os.path.join(".git", "objects", head[:2], head[2:])
+        os.replace(path, path + ".moved")
+    for key, value in (("core.repositoryformatversion", "1"),
+                       ("extensions.partialClone", "origin"),
+                       ("remote.origin.promisor", "true"),
+                       ("remote.origin.url", "ssh://x.invalid/r"),
+                       ("core.sshCommand", os.environ["STUB_SSH"])):
+        config(key, value)
 def entry(base, cost):
     return {"inputTokens": base, "outputTokens": base * 2, "cacheReadInputTokens": base * 3,
             "cacheCreationInputTokens": base * 4, "costUSD": cost}
@@ -499,6 +514,10 @@ print(json.dumps({
 }))
 """
 FSMONITOR_PROBE = "open(%r, 'w').close()\n"
+SSH_PROBE = "import sys\nopen(%r, 'w').close()\nsys.exit(1)\n"
+FILTER_PROBE = (
+    "import sys\nopen(%r, 'w').close()\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n"
+)
 CHECK_MADE = [sys.executable, "-c", "import os, sys; sys.exit(not os.path.exists('made.txt'))"]
 CHECK_PASS = [sys.executable, "-c", "pass"]
 CHECK_EXIT_THREE = [sys.executable, "-c", "import sys; sys.exit(3)"]
@@ -608,14 +627,17 @@ def _run_checks(root: Path, check: Checker) -> None:
                              single["denials"]), (0.5, 100, 0, 0))
     check("bossa figures", (bossa["cost"], bossa["tokens"], bossa["workers"]), (0.25, 110, 1))
     check("bossa cost per model", bossa["models"], {"m1": 0.2, "m2": 0.05})
-    check("changes counted", (single["commits"], single["uncommitted"], bossa["commits"],
-                              bossa["uncommitted"]), (0, 1, 1, 0))
-    for want in ("ticket", "ARM", "0 commits, 1 uncommitted", "1 commits, 0 uncommitted",
+    lines = out.splitlines()
+    start = [i for i, line in enumerate(lines) if line.startswith("ARM")][0]
+    rows = {line.split()[0]: line.split() for line in lines[start + 1:start + 3]}
+    check("commits counted", (single["commits"], bossa["commits"]), (0, 1))
+    check("commits column", (rows["single"][-1], rows["bossa"][-1]), ("0", "1"))
+    for want in ("ticket", "ARM", "COMMITS",
                  "models bossa: m1 $0.2000, m2 $0.0500", "bossa cost 0.50x", "$0.2500 less",
                  "one sample", "stats.py --project %s" % (workdir / "bossa")):
         check("output has %r" % want, want in out, True)
     for unwanted in ("not like for like", "already passes", "not a single agent", "denials",
-                     "partial", "saved", "TURNS"):
+                     "partial", "saved", "TURNS", "CHANGED", "uncommitted"):
         check("output lacks %r" % unwanted, unwanted in out, False)
 
 
@@ -668,7 +690,22 @@ def _verdict_checks(root: Path, check: Checker) -> None:
         "STUB_FSMONITOR": '"%s" "%s"' % (sys.executable.replace("\\", "/"),
                                          (root / "probe.py").as_posix())})
     check("fsmonitor left by the agent does not run", (root / "fsmonitor-ran").exists(), False)
-    check("status still counted", _arm_records(workdir)["single"]["uncommitted"], 1)
+    check("commits still counted", _arm_records(workdir)["single"]["commits"], 0)
+
+    _, _, _, workdir = _scenario(root, "filter", CHECK_MADE, "filter", env={
+        "STUB_FILTER": '"%s" "%s"' % (sys.executable.replace("\\", "/"),
+                                      (root / "filter.py").as_posix())})
+    _, _, _, lazy_dir = _scenario(root, "lazy", CHECK_MADE, "lazy", env={
+        "STUB_SSH": '"%s" "%s"' % (sys.executable.replace("\\", "/"),
+                                   (root / "ssh.py").as_posix())})
+    check("transport left by the agent does not run", (root / "ssh-ran").exists(), False)
+    check("lazy fetch gives a count or ?", _arm_records(lazy_dir)["bossa"]["commits"] in (None, 1),
+          True)
+
+    marker = root / "filter-ran"
+    check("clean filter left by the agent does not run", marker.exists(), False)
+    git(workdir / "single", "status", "--short")
+    check("a git status would have run the planted filter", marker.exists(), True)
 
 
 def _failure_checks(root: Path, check: Checker) -> None:
@@ -810,6 +847,8 @@ def selftest() -> int:
         _make_source(root)
         (root / "ticket.md").write_text("Make the thing.\n", encoding="utf-8")
         (root / "stub.py").write_text(STUB, encoding="utf-8")
+        (root / "filter.py").write_text(FILTER_PROBE % str(root / "filter-ran"), encoding="utf-8")
+        (root / "ssh.py").write_text(SSH_PROBE % str(root / "ssh-ran"), encoding="utf-8")
         (root / "probe.py").write_text(FSMONITOR_PROBE % str(root / "fsmonitor-ran"),
                                        encoding="utf-8")
         _argv_checks(check)
