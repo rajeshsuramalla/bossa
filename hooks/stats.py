@@ -103,7 +103,7 @@ WORKERS = ("implementer", "hard-implementer", "scout", "git-ops")
 SECURITY_VALUES = ("pass", "notes", "fail")
 HARD_WORKER = "hard-implementer"
 ENUM_KEYS = {"workflow": WORKFLOWS, "worker": WORKERS, "security": SECURITY_VALUES}
-RANGE_KEYS = {"score": (1, 5), "rounds": (1, 99)}
+RANGE_KEYS = {"score": (1, 5), "rounds": (1, 99), "invalid": (0, 99)}
 # Only ASCII letters, digits and '-' can match, so control and escape characters never pass.
 TRAILER_TOKEN = re.compile(r"([a-z]+)=([A-Za-z0-9-]{1,%d})" % MAX_VALUE_LENGTH)
 LONG_PROMPT_KEY = ("haiku", "5.5")
@@ -438,6 +438,7 @@ def summarize_trailers(records: Iterable[str]) -> dict:
     scores: Counter = Counter()
     security: Counter = Counter()
     rounds: List[int] = []
+    invalid: List[int] = []
     stamped = hard = 0
     for record in records:
         fields = _stamp(record)
@@ -449,6 +450,8 @@ def summarize_trailers(records: Iterable[str]) -> dict:
             scores[fields["score"]] += 1
         if "rounds" in fields:
             rounds.append(fields["rounds"])
+        if "invalid" in fields:
+            invalid.append(fields["invalid"])
         if fields.get("worker") == HARD_WORKER:
             hard += 1
         if "security" in fields:
@@ -460,6 +463,7 @@ def summarize_trailers(records: Iterable[str]) -> dict:
         "rounds_mean": sum(rounds) / len(rounds) if rounds else None,
         "hard_implementer": hard,
         "security": dict(security),
+        "invalid": invalid,
     }
 
 
@@ -483,7 +487,7 @@ def read_trailer_records(project: str) -> Optional[List[str]]:
 
 
 def render_verification(summary: dict) -> str:
-    """Format the summary as up to four lines of numbers and fixed words, or '' when empty."""
+    """Format the summary as up to five lines of numbers and fixed words, or '' when empty."""
     if not summary["stamped"]:
         return ""
 
@@ -505,6 +509,11 @@ def render_verification(summary: dict) -> str:
         lines.append("; ".join(extras))
     if summary["security"]:
         lines.append("security: " + counts(summary["security"], SECURITY_VALUES, "%s %d"))
+    if summary["invalid"]:
+        lines.append("findings ruled invalid: %d in %d of %d commits" % (
+            sum(summary["invalid"]), sum(1 for n in summary["invalid"] if n),
+            len(summary["invalid"]),
+        ))
     return "\n".join(lines)
 
 
@@ -810,6 +819,29 @@ def _priced_checks(root: Path, check: Callable[[str, object, object], None]) -> 
     ))
 
 
+def _invalid_checks(check: Callable[[str, object, object], None]) -> None:
+    """Check the invalid=<n> token: range, hostile values, the output line and its counts."""
+    base = "workflow=single"
+    plain = summarize_trailers([base])
+    for value in ("0", "3", "99"):
+        got = summarize_trailers([base + " invalid=" + value])
+        check("invalid=%s accepted" % value, got["invalid"], [int(value)])
+    for bad in ("100", "-1", "abc", "1.5", "9" * 5000):
+        check("invalid=%s dropped" % bad[:8], summarize_trailers([base + " invalid=" + bad]), plain)
+    check("bad invalid leaves the rest counted",
+          summarize_trailers([base + " score=4 invalid=100"])["scores"], {4: 1})
+    first = summarize_trailers([base + " invalid=abc invalid=2 invalid=5"])
+    check("first valid invalid wins", first["invalid"], [2])
+    check("no key, no line", "findings" in render_verification(plain), False)
+    check("zero-only line", render_verification(summarize_trailers([base + " invalid=0"]))
+          .splitlines()[-1], "findings ruled invalid: 0 in 0 of 1 commits")
+    mix = summarize_trailers([
+        base + " invalid=0", base + " invalid=3 security=pass", base + " invalid=4", base,
+        "invalid=7",
+    ])
+    check("line is last, sums k of m", render_verification(mix).splitlines()[-1],
+          "findings ruled invalid: 7 in 2 of 3 commits")
+
 def _trailer_checks(check: Callable[[str, object, object], None]) -> None:
     """Parse trailer lines by shape: valid, invalid, hostile and mixed."""
     full = summarize_trailers([
@@ -817,7 +849,7 @@ def _trailer_checks(check: Callable[[str, object, object], None]) -> None:
     ])
     want = {
         "stamped": 1, "workflows": {"cascade": 1}, "scores": {4: 1}, "rounds_mean": 3.0,
-        "hard_implementer": 1, "security": {"notes": 1},
+        "hard_implementer": 1, "security": {"notes": 1}, "invalid": [],
     }
     check("full trailer", full, want)
     for name in WORKFLOWS:
@@ -881,6 +913,7 @@ def _trailer_checks(check: Callable[[str, object, object], None]) -> None:
         check("separator %r never adds a commit" % separator, both["stamped"] <= 1, True)
     crlf = summarize_trailers(["security=pass\r\nworkflow=single score=4\r\n"])
     check("CRLF line ends parse", (crlf["workflows"], crlf["scores"]), ({"single": 1}, {4: 1}))
+    _invalid_checks(check)
     check("two commits count twice", summarize_trailers(["workflow=none", "workflow=none"])
           ["stamped"], 2)
 
@@ -902,6 +935,8 @@ def _wiring_checks(root: Path, check: Callable[[str, object, object], None]) -> 
     plain = _run(argv + ["--json"])[1]
     check("json carries no verification", _run(argv + ["--json"], stamped)[1], plain)
     absent = _run(["--project", str(root / "priced")], stamped)[1]
+    tagged = {"return_value": ["workflow=single score=5 invalid=2"]}
+    check("json ignores invalid", _run(argv + ["--json"], tagged)[1], plain)
     check("no block for a project not on disk", "Bossa-Verified" in absent, False)
 
 
