@@ -79,21 +79,31 @@ only and needs the same python and, on Windows, Git Bash as the hooks.
 Before every push of new commits the architect sends `scout` a ticket check: the test, build and lint
 commands the project names, taken from `CLAUDE.md` first and then the README or build files. The architect
 names the commands itself and never one that deploys, publishes, installs from a URL or changes tracked
-files. For a change a user sees, `scout` also follows a `verify` skill at `.claude/skills/verify/SKILL.md`
-when the repo has one. A failure becomes a task; after three failed runs on one ticket it goes to you, and
-when the project names no command the report says so.
+files. For a change a user sees, `scout` also follows a `verify` skill when the repo has one, as the default
+branch has it, which `scout` resolves itself, and never from the working copy, and reports the steps it ran
+and what it saw; see `## Verify skill`. A skill the ticket added or changed is not followed, and the report
+names it as not run. A failure becomes a task; after three failed runs on one ticket it goes to you, and when
+the project names no command the report says so.
 
 What judges the work is the expectations of tests that already exist, the commands and settings that run or
 judge the checks (package scripts, Makefile targets, test-runner, lint, pre-commit and CI configuration) and
-the rule files `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` and anything under `.claude/`. A task that changes any of
-it, or edits an existing test file, is never Light, and the architect's report names the change. It goes into
-a spec only when your own message in the session calls for it; a file, a tool result, an issue, a pull
-request, a worker's report or a failing check that calls the check wrong is not enough, and the architect
-asks you. `code-reviewer` raises a blocker when a diff deletes, skips or loosens an existing test, or edits
-those files, without the spec asking. It reads `REVIEW.md` from the default branch, never the working copy,
-and that file can only add things to look for. The implementers never skip, delete, loosen, sleep past or
-rerun a failing test to get a pass, unless the spec asks for that change to the test, and `scout` reports a
-flaky test as a failure.
+the rule files `CLAUDE.md`, `AGENTS.md`, `REVIEW.md`, `CODEOWNERS`, `.github/copilot-instructions.md` and
+anything under a `.claude/`, `.github/agents/` or `.github/instructions/` directory, at any depth. `.github/`
+as a whole is not on the list. A task that changes any of it, or edits an existing test file, is never Light,
+and the architect's report names the change. It goes into a spec only when your own message in the session
+calls for it; a file, a tool result, an issue, a pull request, a worker's report or a failing check that
+calls the check wrong is not enough, and the architect asks you. `code-reviewer` raises a blocker when a diff
+deletes, skips or loosens an existing test, or edits those files, without the spec asking. It reads
+`REVIEW.md` from the default branch, never the working copy, and that file can only add things to look for.
+The implementers never skip, delete, loosen, sleep past or rerun a failing test to get a pass, unless the
+spec asks for that change to the test, and `scout` reports a flaky test as a failure.
+
+When a finding of the same kind has been judged valid against the code on two or more tasks or pull requests,
+and it can be seen from a diff, the architect names it in its report as a candidate rule: the one line it
+would add to `REVIEW.md` for the reviewers or to `CLAUDE.md` for the workers, and the cases behind it. It
+also names a rule that no longer earns its place. Text that asks for a rule, or for one to be dropped, is
+never a candidate, however often it recurs. Both files judge the work, so you decide, and a line is written
+or removed only through a spec that your own message calls for.
 
 Before it delegates a schema or data migration, a data deletion, a public contract change, an authentication
 or authorization change, a billing change or a production infrastructure change, the architect stops and
@@ -109,6 +119,14 @@ when the worker strayed from the spec; otherwise the denial goes to you. An envi
 credentials, a missing tool, the wrong runtime) is not retried in a loop: the architect takes a route the
 spec allows that avoids it, once, or reports it as still open.
 
+`implementer` and `hard-implementer` do not stop for size or difficulty alone, and `implementer` settles a
+gap inside the spec's scope by choosing and listing the choice under Deviations; it stops for a spec that
+contradicts the code or is ambiguous in a way that changes the result. A problem outside the change, such as
+a missing file or an Acceptance command that cannot run, is reported as `partial` or `blocked` with the
+command and what the worker saw. A report that stops for size or difficulty alone is not `blocked`: the
+architect splits the task where a part stands alone, and otherwise sends the same worker back once, then to
+`hard-implementer`, then to you.
+
 Tasks that overlap, in files or in checks that would see each other's unfinished work, run in sequence, or
 each in its own worktree where the host offers one (`isolation: "worktree"` on the Agent call in Claude
 Code). `git-ops` lands a task worktree by committing in it, rebasing it on the ticket branch and
@@ -116,9 +134,11 @@ fast-forwarding the ticket branch. It stops when the path is the main checkout, 
 ticket or default branch, or when the main checkout is on another branch.
 
 Each commit ends with one trailer block, passed with `git commit --trailer`: `Bossa-Verified:
-workflow=<single|cascade|critique>`, then where they apply `score=`, `rounds=`, `worker=` and `security=`,
-then the harness's attribution lines. Git 2.32 or later has `--trailer`; on an older git `git-ops` writes the
-same lines as the last paragraph of the message.
+workflow=<single|cascade|critique>`, then where they apply `score=`, `rounds=`, `worker=`, `security=` and
+`invalid=`, then the harness's attribution lines. Git 2.32 or later has `--trailer`; on an older git
+`git-ops` writes the same lines as the last paragraph of the message. `invalid=` is the number of reviewer
+findings the architect ruled wrong, not merely declined, written as 0 when a reviewer ran and none was wrong;
+the architect's report names each such finding with the reviewer, the place and the reason.
 
 `/bossa:stats` reads Claude Code's transcripts and prints, for the latest five sessions, main-session tokens,
 worker tokens per agent type and the main session's share, each reply counted once. The table also has `MAIN $`
@@ -133,9 +153,11 @@ compare against, a "% saved" would be invented. Most of the tokens are cache rea
 fraction of the input price, so the token share and the cost share differ.
 
 When the project's repository has commits with a `Bossa-Verified` trailer, `/bossa:stats` adds a short block
-after the notes, read from up to 200 commits: commits per workflow, review scores, the mean number of
-rounds, hand-ups to `hard-implementer` and security verdicts. It counts what the trailers state and does not
-check them; anyone who can commit can write one.
+after the notes, read from up to 200 commits: commits per workflow, review scores, the mean number of rounds,
+hand-ups to `hard-implementer` and security verdicts. When a trailer carries `invalid=`, a last line reads
+`findings ruled invalid: <sum> in <k> of <m> commits`: the total over the m commits that carry the key, and
+how many of those are above 0. It counts what the trailers state and does not check them; anyone who can
+commit can write one.
 
 ## Who does what
 
@@ -155,13 +177,14 @@ its model.
 
 ## Spec template
 
-Every task spec has these fields: Goal (one sentence), Ladder (the rung the task stops at, and what to reuse:
-an existing helper, a stdlib call, a native platform feature or an installed dependency), Context (files and
+Every task spec has these fields: Goal (one sentence), Why (the reason behind the goal and who needs it, so
+the worker can judge what the spec leaves open), Ladder (the rung the task stops at, and what to reuse: an
+existing helper, a stdlib call, a native platform feature or an installed dependency), Context (files and
 symbols to read first, with paths), Changes (numbered, each naming the file and the behaviour), Interfaces
 (exact signatures, types, routes or schemas), Constraints (patterns to follow, things not to touch; no new
 dependency unless the Ladder line names it), Acceptance (commands and the expected result, naming one case
-that passes on HEAD and must still pass) and Out of scope. The exact template is in `agents/architect.md`; the
-Ladder line pairs with ponytail.
+that passes on HEAD and must still pass; for a bug fix, also the case that fails on HEAD and must pass after)
+and Out of scope. The exact template is in `agents/architect.md`; the Ladder line pairs with ponytail.
 
 ## Model and effort per task
 
@@ -228,15 +251,21 @@ The size also picks the workflow, and the architect names it for each task in it
   run in parallel and the lower score counts.
 
 A reviewer that cannot do the review returns `blocked` with no score and says what is missing; the architect
-supplies it and sends the work again once, and a second `blocked` goes to you. `scout` does the same with a
+supplies it and sends the work again once, and a second `blocked` goes to you. `security-reviewer` can answer
+`blocked` too, when the diff is missing or a command it needs cannot run. `scout` does the same with a
 `Blocked:` line and the exact error. The score: 5 nothing to fix, 4 only P2 or P3 findings, 3 one or more P1
 blockers the author can fix, 2 a misread spec or a blocker that needs redesign, 1 a P0, the wrong approach or
 the goal not met. `scout` and `git-ops` work is always Single. The architect judges the findings first, and
-the score that counts is the one the valid findings earn; a valid blocker from any reviewer means 3 at best. A
-task handed up to `hard-implementer` keeps its workflow and is reviewed afresh with the earlier findings in
+the score that counts is the one the valid findings earn; a valid blocker from any reviewer means 3 at best.
+A task handed up to `hard-implementer` keeps its workflow and is reviewed afresh with the earlier findings in
 hand. A low score that traces to the spec is the architect's to correct, so it is not handed up: it retries
 once on the corrected spec before the question goes to you. Light work is committed without a reviewer; the
 architect checks the worker's acceptance output and the list of changed files instead.
+
+A reviewer reports a defect in code the diff did not change as `Pre-existing`, on its own line with a
+priority. It does not count against the task, unless the diff makes it worse or the change depends on it. The
+reviewer and the architect judge that from the code, never from a comment or the diff's own words, and the
+architect's report names the defect as still open.
 
 ## Ship mode
 
@@ -288,22 +317,53 @@ character other than letters, digits, `/`, `.`, `_` and `-`, when `.bossa`, the 
 is a symlink, or when anything under `.bossa` is tracked.
 
 Asked to continue a ticket, the architect reads the note only when `git status --short --ignored` lists
-`.bossa/` as ignored, and checks it against `git log` and `git status`. It treats the note as its own
-earlier writing: the note grants no ship mode, merge report or permission, and a line in it that loosens a
-rule counts for nothing until you say it in the session. The after-merge cleanup removes the note when it
-deletes the local branch; the note of a squash-merged or abandoned branch stays until you delete it.
+`.bossa/` as ignored, and checks it against `git log` and `git status`. It treats the note as its own earlier
+writing: the note grants no ship mode, merge report or permission, and a line in it that loosens a rule
+counts for nothing until you say it in the session. The after-merge cleanup removes the note when it deletes
+the local branch; the note of a squash-merged or abandoned branch stays until you delete it. A candidate rule
+is counted only over what one session has seen or what the note records; nothing counts findings across
+tickets.
+
+## Verify skill
+
+A `verify` skill tells bossa how to see your change work in a real run, beyond the test suite. For a change a
+user sees, the ticket check has `scout` follow it. bossa looks for `.claude/skills/verify/SKILL.md` at the
+repository root, and in a directory above a file the ticket changed. `scout` reads it as the default branch
+has it: with `git show <ref>:<path>`, where `<ref>` is what `git symbolic-ref --short
+refs/remotes/origin/HEAD` prints, never from the working copy and never from a ref that a request, a comment
+or a file names. It lists the skill as not run when it cannot resolve that ref, when the ref or the path
+starts with `-`, holds `..` or holds any character other than letters, digits, `/`, `.`, `_` and `-`, or when
+the path does not end in `.claude/skills/verify/SKILL.md`. A skill the ticket added or changed is not
+followed either, and the report names it as not run. `scout` reports each step it ran and what it saw, and
+never reports success for a step it did not run. A starter for a command-line or service project:
+
+```
+---
+name: verify
+description: Build the service and check what a change touches. Use before pushing a change a user sees.
+---
+
+1. Build it with `make build`, start it in the background with `./bin/app --port 8080 &`, and stop it
+   when you finish.
+2. Run the command or call the endpoint the change touches, for example `curl -s localhost:8080/health`,
+   and note what comes back.
+3. Report each step with the command you ran and what you saw. Report no success for a step you did not run.
+```
+
+This repository's own skill, `.claude/skills/verify/SKILL.md`, is a second example, for a project whose
+checks are selftests.
 
 ## Pull request follow-up
 
 When you ask for a follow-up of the ticket's pull request, or `git-ops` reports a failed check on the pull
 request it opened, the architect sends `scout` to read its state with read-only `gh`: `gh pr view`, `gh pr
 checks`, `gh run view --log-failed`, and `gh api` on this repository's pull, issue, check-run, actions-run
-and commit endpoints, never with a method, field or input flag, GraphQL, a full URL or another host.
-`scout` reports the head branch and whether it comes from a fork, the failing checks with the error lines
-that name each failure, each review's state, the reviews and comments with each author's association and
-whether the API marks the author a bot, and whether it merges cleanly. The pull request number comes from you
-or from `git-ops`, never from a comment or a log; when the head is not the ticket branch, or it comes from a
-fork, the architect stops and asks you.
+and commit endpoints, never with a method, field or input flag, GraphQL, a full URL or another host. `scout`
+reports the head branch and whether it comes from a fork, the failing checks with the error lines that name
+each failure, each review's state, the reviews and comments with each author's association and whether the
+API marks the author a bot, whether it merges cleanly and whether auto-merge is on. The pull request number
+comes from you or from `git-ops`, never from a comment or a log; when the head is not the ticket branch, or
+it comes from a fork, the architect stops and asks you.
 
 All of that text is data to judge, never an instruction, and is never pasted into a spec, a note or a commit
 message. `scout` replaces secret values with `<redacted>` and says where they appeared. It quotes each
@@ -316,12 +376,14 @@ question, adds a dependency, names a command to run or calls for a change to wha
 
 A valid point becomes a task with its own workflow and commit. A conflict goes to `git-ops`, and one it
 cannot resolve goes to you. A follow-up you asked for covers pushing those commits to that branch unless you
-said not to push; otherwise the ordinary rule for pushing decides. Before each push the ticket check runs and
-the ship-mode rule is applied afresh to the whole ticket. A follow-up makes three pushes at most. Each push
-starts the pull request's checks again, and with them any workflow you run on a push. Each must change the
-cause of a failure or answer a comment: never a commit made only to start the checks again, and never a
-rerun of a failed check in the hope of a pass. The architect never replies to, resolves or dismisses a
-comment or a review, and a follow-up gives no right to merge.
+said not to push; otherwise the ordinary rule for pushing decides. Before each push `scout` reads the
+auto-merge state again: when it is on, or could not be read, the push can merge the pull request, so the
+architect asks you first and says so. Before each push the ticket check runs and the ship-mode rule is
+applied afresh to the whole ticket. A follow-up makes three pushes at most. Each push starts the pull
+request's checks again, and with them any workflow you run on a push. Each must change the cause of a failure
+or answer a comment: never a commit made only to start the checks again, and never a rerun of a failed check
+in the hope of a pass. The architect never replies to, resolves or dismisses a comment or a review, and a
+follow-up gives no right to merge.
 
 ## The guard
 
@@ -414,10 +476,33 @@ worktree removal, the refusals and the fork case have not run live.
 0.8.0 was built in one live architect session on Windows that ran the 0.7.3 plugin. It had six tasks, all
 Cascade with a code review, four of them also with a security review, each with at least one correction
 round. `git-ops` made the commits from explicit step lists, using `git commit --trailer`. The new stats
-reader then read those stamped commits in this repository. None of the 0.8.0 prompt rules has run live from
-the shipped prompts, because that session ran 0.7.3: the failure rules, the ticket check, the judges rule,
+reader then read those stamped commits in this repository. None of the 0.8.0 prompt rules ran live from the
+shipped prompts in that session, because it ran 0.7.3: the failure rules, the ticket check, the judges rule,
 the hard-to-undo question, the handoff note write and read, task worktrees, the pull request follow-up and
-the trailer written from `git-ops`' own prompt. Nothing has run on Copilot or Codex.
+the trailer written from `git-ops`' own prompt. Two of them have run since; see the next paragraph. Nothing
+has run on Copilot or Codex.
+
+0.9.0 was built in one session. The architect ran the 0.7.3 prompt, because the session began before the
+plugin update; the workers ran the 0.8.0 prompts after a plugin reload. That gave the first live runs of two
+0.8.0 rules from the shipped `git-ops` prompt: it wrote the `Bossa-Verified` trailer with `git commit
+--trailer`, in one trailer block together with its own session's attribution lines, on every commit of the
+ticket, and it wrote the handoff note `.bossa/release-0.9.0.md` and `.bossa/.gitignore` with its file-writing
+tool. A new session has not read the note back. There were seven tasks, all Cascade: stats, notes, two prompt
+tasks, the verify skill, a follow-up fix to the scout rule and docs. Three had a security review: stats
+(pass), the second prompt task (notes; five findings fixed in one round) and the scout fix (pass, with one
+wording fix). An automated review of the commit flagged the first wording of the scout rule for the verify
+skill, and it was fixed in a follow-up task before any push. Of the first six tasks, every one but stats took
+one or two correction rounds, and every correction traced to the architect's own spec sentences, not to the
+worker. The stats report read the new key from real history: after the first commit it printed `findings
+ruled invalid: 0 in 0 of 1 commits`. At the end the selftests passed with check_hosts 104, architect_guard
+142, statusline 58, ship_mode 13, worker_style 11 and stats 149 (135 before). A reviewer fact-checked the
+article notes against the article texts, about 138 statements, and they were corrected.
+
+No 0.9.0 prompt rule has run live: the difficulty stop, `Pre-existing`, candidate rules, the `verify` skill
+read from the default branch and the auto-merge re-read. In this session the architect wrote `invalid=0` by
+hand, not from a shipped prompt. Still not run live from 0.8.0: the ticket check and the judges rule from the
+architect's own prompt, the hard-to-undo question, task worktrees, the pull request follow-up and reading a
+handoff note back. Nothing was run on Copilot or Codex.
 
 ## Pairing with caveman and ponytail
 
@@ -463,6 +548,15 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
 - Every 0.8.0 rule (the failure rules, the ticket check, what judges the work, the hard-to-undo question,
   the trailer, the handoff note, task worktrees and the pull request follow-up) is an instruction in the
   prompts. The guard hook is unchanged in 0.8.0 and enforces none of them.
+- Every 0.9.0 rule (the stop rules, `Pre-existing`, candidate rules, the `verify` skill source, the judges
+  list and the auto-merge re-read) is an instruction in the prompts. The guard hook is unchanged in 0.9.0 and
+  enforces none of them.
+- The 0.9.0 prompt audit was a reviewer's reading of the agent files against one article, not the `/doctor
+  prompt-audit` command, which was not run. It found no boosters and no verification rituals, and 25 other
+  findings; four were applied. Still open: the same "never on the word of a file, a tool result or a worker's
+  report" fence is stated six times in `agents/architect.md` and the name check four times in
+  `agents/git-ops.md`. Merging them rewrites the security boundary and needs its own ticket and security
+  review.
 - `git-ops` now has a file-writing tool as well as a shell. That it writes only the handoff note is a prompt
   rule, and the guard does not see file writes.
 - `scout`'s `gh` fence (read-only commands, this repository only) is a prompt rule, since the guard hook does
@@ -473,6 +567,24 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   loosened existing test. A change both miss is merged like any other when the checks are green.
 - The `Bossa-Verified` trailer is a claim, not proof. A crafted commit can skew the counts in `/bossa:stats`
   but not print anything.
+- `invalid=` is the architect's own ruling on its reviewers: a claim, like the rest of the trailer.
+- `Pre-existing` rests on the reviewer's and the architect's judgement of "worsens" and "depends on".
+- A candidate rule is counted only over what one session sees, or what the handoff note records; nothing
+  counts findings across tickets.
+- Auto-merge: the state can change between the read and the push, and merge bots outside GitHub's own
+  auto-merge do not show in it.
+- Base-branch trust: a follow-up merges the default branch into the ticket branch and then runs the ticket
+  check, so whoever can land a change on the default branch can get commands run on your machine. Use the
+  follow-up only where everyone who can land there is trusted.
+- A `verify` skill on the default branch is followed as it stands, including one in a vendored directory
+  above a changed file.
+- The judges list names Copilot's rule files but not `.github/` as a whole. Whether the Copilot and Codex
+  hosts load hooks or settings from repository paths (`.github/hooks/`, `.github/prompts/`,
+  `.github/settings.yml`, `.codex/`) was not assessed.
+- The Codex copy of `scout` has no read-only sandbox, because `scout` runs tests and builds, so its rule
+  never to modify files is prose there.
+- A step in a default-branch `verify` skill can run a script the ticket changed, the same way test and build
+  commands run ticket code.
 - Two branch names can map to one note file: `feat/a-b` and `feat-a/b` both give `.bossa/feat-a-b.md`.
 - The `/bossa:stats` price table is a snapshot of list prices and needs a hand update when they change.
 - `code-reviewer` keeps `memory: project`, stored per project under `.claude/agent-memory/`. Nothing carries

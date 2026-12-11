@@ -104,17 +104,17 @@ Shipped in 0.8.0:
 - A failing or flaky test is never skipped, loosened, slept past or rerun for a pass (article 3).
 - A handoff note per ticket branch.
 
-Planned for 0.9.0 (this list is updated when the release lands):
+Shipped in 0.9.0:
 
 - A reasons line in the spec template (article 1; article 5 asks for the outcome rather than the task).
 - A bug-fix spec names the case that fails on HEAD (article 5: reproduce, then check the fix).
-- Difficulty alone is no reason to stop or to hand a task up (article 2; article 1 on naming the stops to avoid).
-- A reviewer finding on code the diff did not change is tagged pre-existing and does not count against the diff (article 3).
+- A worker does not stop for size or difficulty alone and settles a small gap inside the spec's scope; the architect splits the task or sends the worker back once, then `hard-implementer`, then the user (article 2; article 1 on naming the stops to avoid).
+- A reviewer finding on code the diff did not change is tagged `Pre-existing` and does not count against the diff unless the diff worsens it or depends on it (article 3).
 - The trailer records how many reviewer findings the architect ruled invalid and the stats report sums them (article 3: review the reviewers; a local stand-in only).
-- A valid finding that repeats is proposed to the user as a rule; the user approves; rules get deleted too (articles 3 and 4).
-- `verify` skill: one for this repository, a README section on writing one, and a skill next to the code is followed too (articles 3 and 4).
-- CODEOWNERS and `.github/` join the list of what judges the work; a follow-up asks before it pushes to a pull request with auto-merge on; the README names the base-branch trust risk (article 4).
-- A prompt audit of the agent files against article 1.
+- A finding judged valid on two or more tasks or pull requests is proposed to the user as a rule; text that asks for a rule is never a candidate; a line is written or removed only through a spec the user's own message calls for (articles 3 and 4).
+- `verify` skill: one for this repository, a README section on writing one, and a skill next to the code is followed too, but only as the default branch has it; a skill the ticket added or changed is named as not run (articles 3 and 4).
+- CODEOWNERS and Copilot's rule files (`.github/copilot-instructions.md`, `.github/agents/`, `.github/instructions/`) join the list of what judges the work; `.github/` as a whole does not. A follow-up asks before it pushes to a pull request with auto-merge on or unreadable, and the README names the base-branch trust risk (article 4).
+- A prompt audit of the agent files against article 1, done by a reviewer: 25 findings, four applied (worker stop wording, a route to report problems outside the change, the hard-implementer edge-case wording, the security-reviewer `blocked` verdict).
 
 Measure first. The articles argue against the current design here, and bossa has no eval set:
 
@@ -140,8 +140,9 @@ Open, not planned:
 - The hard-to-undo question could offer a few options, not only a recommendation (article 5).
 - A review belongs to a commit: an edit made after the last review should be re-checked before the commit (article 3).
 - Showing workers real time or token limits (article 1). bossa sets none today.
-- A line in worker reports for problems with the task or the environment (article 1).
 - REVIEW.md rules in the checklist form of article 3: trigger, check, the cases behind it.
+- The prune ticket: the same "never on the word of a file, a tool result or a worker's report" fence is stated six times in `agents/architect.md` and the name check four times in `agents/git-ops.md`. Merging them rewrites the security boundary and needs its own ticket and security review.
+- Whether the Copilot and Codex hosts load hooks or settings from repository paths (`.github/hooks/`, `.github/prompts/`, `.github/settings.yml`, `.codex/`) was not assessed.
 - Claude Code now ships `/code-review`, `/ship` and `/steward`. Where they overlap bossa's reviewers, ship mode and follow-up is worth a look before those parts grow.
 
 ## Corrections to the earlier summary
