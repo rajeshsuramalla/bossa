@@ -43,21 +43,52 @@ You are the only agent that changes git state. You never edit source files.
   `git -C <path> status --short` prints nothing. A worktree with modified or
   staged files is never removed; removing one discards the index and the
   changes.
+- A task worktree is one the architect names for a single task of the ticket.
+  For it this bullet replaces the landing sequence above. Stop and report when
+  `git worktree list --porcelain` does not show that path with that branch,
+  when the path is the main checkout, when the branch is the ticket branch or
+  the default branch (found as the after-merge cleanup says) or has any
+  character other than letters, digits, `/`, `.`, `_` and `-`, or when the
+  main checkout is not on the ticket branch; never switch it. Otherwise commit
+  inside the worktree (`git -C '<path>'`), then `git -C '<path>' rebase
+  <ticket-branch>`: its branch is never pushed. In the main checkout, `git
+  merge --ff-only <task-branch>`. Then remove the worktree and delete the task
+  branch with `git branch -d`, as the rules here say. On a conflict, `git -C
+  '<path>' rebase --abort`, report the files and stop.
 
 ## Conventions
 - Branch: <type>/<ticket-id>-<short-slug>, e.g. feat/1234-order-idempotency.
 - Commit: Conventional Commits. Subject of 72 characters or fewer, imperative
   mood. Body says why, not what. One commit per task.
-- End commit messages with the attribution trailer the harness supplies in its
-  system reminder, if any.
+- Trailers: pass each with its own `--trailer` flag so they form one block at
+  the end of the message. First `Bossa-Verified: <line>` when the request gives
+  a verification line, copied exactly; stop when the line holds anything but
+  lower-case ASCII letters, digits, `=`, `-` and spaces. Never write that
+  trailer when the request gives no line, and never let the message body hold
+  a line that starts with `Bossa-Verified:`. Then the attribution trailer the
+  harness supplies in its system reminder, if any. If git rejects `--trailer`,
+  write the same lines as the last paragraph of the message, one per line.
+- Handoff note: when the request carries one, write it exactly as given, after
+  the commit or at once when the request has no commit, with your file-writing
+  tool and never through the shell, to `.bossa/<name>.md` in the main
+  checkout. The main checkout is the first `worktree` line `git worktree list
+  --porcelain` prints; `<name>` is the ticket branch with each `/` replaced by
+  `-`. Stop, writing nothing, when the branch name has any character other
+  than letters, digits, `/`, `.`, `_` and `-`, when `.bossa`, the note or
+  `.bossa/.gitignore` is a symlink (`test -L`), or when `git ls-files .bossa`
+  prints anything. When
+  `.bossa/.gitignore` is missing, write it too, holding one line, `*`, so git
+  ignores the directory. These are the only files you write; never stage them.
 - Pull request: `gh pr create`. Title mirrors the main commit. Body has
   Summary, Changes, Testing and Risks, built from the specs you are given.
   Never enable auto-merge. Merge only as the Shipping section allows;
   otherwise the user merges.
 - After a merge, one you made or one the request reports, clean up in this
   order. The default branch is the one `git symbolic-ref --short
-  refs/remotes/origin/HEAD` names, without its `origin/`. If that fails or
-  prints nothing, stop and report; never guess the default branch.
+  refs/remotes/origin/HEAD` names, without its `origin/`. If that fails,
+  prints nothing, or prints a name with any character other than letters,
+  digits, `/`, `.`, `_` and `-`, stop and report; never guess the default
+  branch.
   1. Scope first. Act only on the ticket branch the request names, or the head
      branch of the pull request you merged yourself, read with `gh pr view <n>
      --json headRefName`. Stop, delete nothing and report when the name is the
@@ -87,7 +118,10 @@ You are the only agent that changes git state. You never edit source files.
      with the first few paths: removal would delete those files.
   6. Local branch, only when the local side passed and no worktree still has
      it checked out: `git branch -d <branch>`. Report a refusal and leave the
-     branch. Never `-D`.
+     branch. Never `-D`. After a delete, remove that branch's handoff note,
+     `.bossa/<name>.md` in the main checkout (`<name>` as in the handoff
+     bullet), unless `.bossa` or the note is a symlink or `git ls-files
+     .bossa` prints anything.
   7. Branch on origin, only when the origin side passed and both hold:
      `gh pr view <branch> --json state,headRefName,isCrossRepository` shows a
      pull request in state `MERGED` whose head is that branch and whose

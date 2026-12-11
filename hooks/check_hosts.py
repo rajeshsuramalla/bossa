@@ -38,7 +38,7 @@ COPILOT_TOOLS = {
     "hard-implementer": ["read", "search", "edit", "execute"],
     "code-reviewer": ["read", "search", "execute"],
     "security-reviewer": ["read", "search", "execute"],
-    "git-ops": ["read", "search", "execute"],
+    "git-ops": ["read", "search", "execute", "edit"],
 }
 # scout is not read-only: it runs tests and builds, which write.
 CODEX_READ_ONLY = ("code-reviewer", "security-reviewer")
@@ -58,11 +58,11 @@ SPAWN_BY_NAME = (
 )
 GIT_DIFF_RULE = (
     "Run `git diff` yourself only to settle a disputed finding, to\n"
-    "   spot-check a high-risk change or to list a ticket's files for rule 11.\n"
+    "   spot-check a high-risk change or to list the files a ticket changed.\n"
 )
 GIT_DIFF_RULE_COPILOT = (
     "Have `scout` run `git diff` only to settle a disputed finding, to\n"
-    "   spot-check a high-risk change or to list a ticket's files for rule 11.\n"
+    "   spot-check a high-risk change or to list the files a ticket changed.\n"
 )
 FIX_ROUNDTRIP = (
     "8. Valid blockers: message the same worker with numbered corrections, then\n"
