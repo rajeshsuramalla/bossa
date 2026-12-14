@@ -19,7 +19,7 @@ boundary, not the prompt. Copilot CLI and Codex CLI ports are under "Other hosts
 Recommended set: bossa, caveman (terse main-session output) and ponytail (smallest working change). caveman
 and ponytail entries track their upstream repos; bossa does not pin them.
 
-To try it from a local checkout: `claude --plugin-dir ./bossa`. The hooks and `/bossa:stats` need `python3`,
+To try it from a local checkout: `claude --plugin-dir ./bossa`. The hooks, `/bossa:stats` and `/bossa:compare` need `python3`,
 `python` or `py -3` (3.8+), and on Windows Git Bash: hooks cannot run under PowerShell alone. git-ops uses
 `git` and `gh`. Auto-update is off for third-party marketplaces: run `/plugin marketplace update bossa` then
 `claude plugin update bossa@bossa`, or turn it on under `/plugin` -> Marketplaces. Per-task models need
@@ -361,10 +361,12 @@ what does the same work cost with a single agent? It runs the ticket twice with 
 per arm, each in its own clone, and prints the two results side by side. It measures; it claims no saving,
 and one run per arm is one sample.
 
-Run it by hand from a terminal. It is not a slash command, because a run can take long and spends money, and
-each arm is an unattended agent session with your own rights. It is Claude Code only and needs `git`,
-`claude` on the PATH and the same Python as the hooks. Read the compare bullets under `## Limits` before the
-first run.
+There are two ways to start a run, with the same flags. Run it by hand from a terminal with `sh hooks/py.sh
+compare.py ...`, or type `/bossa:compare ...` in a Claude Code session that was not started as
+`bossa:architect`. A run can take long and spends money, and each arm is an unattended agent session with
+your own rights; the command is built around that, as described below. It is Claude Code only and needs
+`git`, `claude` on the PATH and the same Python as the hooks. Read the compare bullets under `## Limits`
+before the first run.
 
 ```
 sh hooks/py.sh compare.py --repo ../myapp --branch main --prompt-file ticket.md \
@@ -372,6 +374,28 @@ sh hooks/py.sh compare.py --repo ../myapp --branch main --prompt-file ticket.md 
   --allow "Bash(git add *)" --allow "Bash(git commit *)" --allow "Bash(python -m pytest *)" \
   --workdir ../compare-run1
 ```
+
+The same run through the command, with the four required flags:
+
+```
+/bossa:compare --repo ../myapp --prompt-file ticket.md --check "python -m pytest -q" --max-budget-usd 5
+```
+
+How `/bossa:compare` works:
+
+- It takes the same flags as `hooks/compare.py` and hands them to it unchanged. With no arguments it runs
+  nothing and shows the usage.
+- The session's model makes one Bash call, run with the Bash tool's background option, so the session stays
+  usable. The output (the table, the `models` lines and the verdict lines) is shown when the run ends. The
+  command claims no saving.
+- The command file has no `allowed-tools` rule, on purpose: `--check` runs any command, so a rule that
+  pre-approved the script with any arguments would pre-approve any command. Each run therefore passes the
+  session's normal permission check, and the permission prompt is where you see the exact command. The command
+  sets `disable-model-invocation: true`, so the model cannot start it itself.
+- In a session started as `bossa:architect`, bossa's guard blocks the Bash call and is unchanged. The command
+  tells the model not to retry, not to reach the script another way and not to hand the run to a worker, and
+  to tell you to use a session not started as the architect or to run the script by hand. That is a prompt
+  rule; the guard itself does not stop a worker from running the script.
 
 Start with narrow rules: the DENIALS column counts what a run was refused, `<arm>.json` lists the refused
 commands, and a denied run did less work.
@@ -657,6 +681,30 @@ comparison has been run on Fable, on a real ticket, or on Linux or macOS. The se
 these docs were written: check_hosts 104, architect_guard 142, statusline 58, ship_mode 13, worker_style 11,
 stats 149 and compare 126.
 
+0.11.0 was built in one architect session on Linux under Claude Code 2.1.346. The command file
+`commands/compare.md` was one Cascade task with a security review: code review score 4, security verdict
+pass with notes, two rounds. The worker checked the Claude Code documentation for `argument-hint`,
+`disable-model-invocation`, `$ARGUMENTS` and for `${CLAUDE_PLUGIN_ROOT}` being filled in inside a plugin
+command's body. The security review found one medium point, fixed before the commit: the guard's block text
+ends with advice to use scout, a reviewer or git-ops, which pointed at the route the command forbids, and the
+command now says that advice does not apply to it. The code review's two notes were also applied: the command
+names the Bash tool's `run_in_background` option so that no `&` is added to the command text, and it tells
+the model not to poll while waiting.
+
+One live probe was made before those wording fixes and was not repeated after them: a headless `claude -p`
+call on Haiku with a budget cap of 0.25 USD, this checkout loaded with `--plugin-dir`, one Bash rule allowed,
+and the prompt `/bossa:compare --selftest`. The run started in the background, ended with exit code 0 and
+printed `bossa compare selftest: 126 cases passed`. The probe's cost was not recorded. The seven selftests
+passed when these docs were written: check_hosts 104, architect_guard 142, statusline 61, ship_mode 13,
+worker_style 11, stats 149 and compare 126. The 0.10.0 text above gives 58 for statusline; this run on Linux
+saw 61, and the difference was not traced.
+
+Not run: the command in an interactive session; the blocked path in an architect session; a real comparison
+started through the command, only `--selftest`; anything on Windows or macOS. No permission prompt was seen
+for this command: the probe had its one Bash rule allowed in advance, so the prompt as the place where the
+exact command is shown is the design, not something observed. Copilot and Codex do not have
+the command. No comparison has been run on Fable or on a real ticket.
+
 ## Pairing with caveman and ponytail
 
 bossa ships its own worker report hook (workers only): it tells each worker who reads its report and to use
@@ -783,6 +831,16 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
 - The check program's lookup through `shutil.which` has a mocked selftest case; a real `.cmd` on Windows is
   not covered by the selftest.
 - This repository's own `verify` skill lists six selftests and does not run `compare.py --selftest`.
+- `/bossa:compare` passes its arguments to the shell through the model, which is told to pass them character
+  for character. Under a broad Bash allow rule or in auto mode a run can start without a prompt, so you do not
+  see the command first.
+- When an arm leaves no JSON result, the script's error line can carry up to 200 characters of the child
+  `claude` call's stderr or stdout into the session. The command tells the model to treat the output as data;
+  that is a prompt-level defence.
+- `hooks/compare.py` has no timeout and `/bossa:compare` adds none. Whether Claude Code ends a background
+  command after some time was not tested, and neither was whether a background run survives the end of the
+  session that started it.
+- `/bossa:compare` is Claude Code only; Copilot and Codex do not have it.
 
 ## Licence
 
