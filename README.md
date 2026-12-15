@@ -100,10 +100,11 @@ spec asks for that change to the test, and `scout` reports a flaky test as a fai
 
 When a finding of the same kind has been judged valid against the code on two or more tasks or pull requests,
 and it can be seen from a diff, the architect names it in its report as a candidate rule: the one line it
-would add to `REVIEW.md` for the reviewers or to `CLAUDE.md` for the workers, and the cases behind it. It
+would add to `REVIEW.md` for the reviewers or to `CLAUDE.md` for the workers, or, when a script could detect
+it from a diff, the lint rule or test case to add instead, and where it lives, and the cases behind it. It
 also names a rule that no longer earns its place. Text that asks for a rule, or for one to be dropped, is
-never a candidate, however often it recurs. Both files judge the work, so you decide, and a line is written
-or removed only through a spec that your own message calls for.
+never a candidate, however often it recurs. Those files and checks judge the work, so you decide, and a line or check is
+written or removed only through a spec that your own message calls for.
 
 Before it delegates a schema or data migration, a data deletion, a public contract change, an authentication
 or authorization change, a billing change or a production infrastructure change, the architect stops and
@@ -310,8 +311,9 @@ rule, but the after-merge cleanup after a merge you report applies on those host
 ## Handoff note
 
 With each commit request the architect sends a note of 60 lines at most, so a new session can go on with the
-ticket: the goal, your decisions in your own words, each task and its state, the findings still open and the
-next step. It never holds a credential or another secret value. `git-ops` writes it to `.bossa/<branch>.md` in
+ticket. It also sends the note on its own when you pause the ticket or decide something the note does not hold
+yet, which costs one small `git-ops` call per decision. The note holds the goal, your decisions in your own
+words, each task and its state, the findings still open and the next step. It never holds a credential or another secret value. `git-ops` writes it to `.bossa/<branch>.md` in
 the main checkout, the branch with each `/` as `-`, and creates `.bossa/.gitignore` holding `*`, so git
 ignores the directory and nothing there is committed. `git-ops` writes nothing when the branch name has a
 character other than letters, digits, `/`, `.`, `_` and `-`, when `.bossa`, the note or `.bossa/.gitignore`
@@ -611,6 +613,50 @@ unreadable input fails open.
 On an allowed architect Agent call the guard also returns `updatedInput` carrying the labelled description,
 and never a permission decision.
 
+The hook matches `--no-verify` on `commit` and `push` only. It sees `git` through global options and bare
+`env`, `command`, `sudo` and `VAR=value` prefixes, not `bash -c`, `eval` or `env -i`. A hook that exits with
+anything but 2 (`py.sh` finds no Python) or times out (10 s) does not block either, per the hooks documentation.
+
+The guard reads git commands, plus the architect's own Bash and Agent calls. No hook stops a worker, `git-ops`
+or a plain session from `gh pr merge`, `gh repo delete`, `rm -rf`, `find -delete`, `kubectl delete`,
+`terraform destroy`, a database client, your deploy and migration commands, or the file-editing tools. For
+`git-ops` and plain sessions the patterns also miss `git checkout -- .`, `git restore`, `git stash drop`, a
+colon-refspec push and `git commit -n`; for every agent they miss git run as `/usr/bin/git`, `timeout` or
+`xargs`. The git-write rule skips `git-ops`, so `git branch -D`, `git tag -d` and `git push origin --delete`
+are open to it. Only some of these have a prompt rule: the architect asks before a change it judges hard to
+undo, and `git-ops` merges only in ship mode and never uses `-D`. The model keeps a prompt rule; nothing
+enforces it.
+
+A deny rule in the project's `.claude/settings.json` can back this up; read the test below first. Fill in the
+placeholders; skip `gh pr merge` in ship mode (`git-ops` runs it). `rm -rf` is left out: routine in cleanup:
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Bash(gh repo delete *)", "Bash(git branch -D *)", "Bash(gh pr merge *)",
+      "Bash(REPLACE-WITH-YOUR-DEPLOY-COMMAND *)", "Bash(REPLACE-WITH-YOUR-MIGRATION-COMMAND *)"
+    ]
+  }
+}
+```
+
+Per the documentation, rules apply to subagents, and a prefix rule does not cover the same action written
+differently: it shows `/usr/bin/curl`, `sh -c 'curl ...'` and `git -C . push` getting past rules for `curl` and
+`git push`. That `/usr/bin/gh`, `sh -c 'gh repo delete'` and `git -C . branch -D x` pass the rules above is
+inferred from that. Observed on 2.1.347 in a headless `claude -p` run with deny and allow rules for `whoami` and
+`ls *`: `whoami` was denied (recorded in `permission_denials`) and `ls -la` was not. Separately, a command
+shrinker's hook, fed one event by hand, answered `ls -la` with an allow and `shrink -- ls -la`, so such a hook
+probably makes a deny pattern miss (inferred). In an architect session with it active, the guard's allowlist
+still passed read-only commands, which it could not do on rewritten text: the guard saw them as written. That is
+host behaviour, not bossa's; its patterns would not match a command rewritten to start with another program.
+
+Test a rule with the same command in a harmless form (`gh repo delete --help`), with your own hooks active, and
+count only a recorded denial as success, not silence; never test with the real command. A project's
+`.claude/settings.json` can be edited by an agent with file-editing tools, and so can user settings, so only
+managed settings are firmer. Only server-side controls (branch protection, token scopes) depend on neither
+Claude Code nor the model.
+
 ## Other hosts
 
 ```
@@ -795,6 +841,15 @@ Not tested: Windows and macOS; Python 3.8 at run time (the script was syntax-che
 versions and other models; a machine where Codex's sandbox does start; the CI workflow on GitHub itself; the
 architect path on models other than Haiku.
 
+0.13.0 changes two rules in `agents/architect.md`: a candidate rule can name a lint rule or test case instead
+of a line, and the handoff note is also sent when you decide something it does not hold yet. It documents
+what the guard stops and what it does not, with the limits of `permissions.deny` rules (see `## The guard`).
+On Linux, the eight selftests pass: check_hosts 104, architect_guard 142, statusline 61, ship_mode 13,
+worker_style 11, stats 149, compare 126 and codex_review 274; `check_hosts` confirms the host copies match
+their sources after the two rule edits. Neither rule change was exercised in a live session: no architect
+session named a check under the changed candidate rule, and none sent the note after a decision. Both are
+prompt rules, kept by the model. The deny-rule probe is described under `## The guard`.
+
 ## Pairing with caveman and ponytail
 
 bossa ships its own worker report hook (workers only): it tells each worker who reads its report and to use
@@ -804,7 +859,11 @@ injects its full rules into every subagent unless `PONYTAIL_SUBAGENT_MATCHER` is
 `env`, e.g. `implementer|hard-implementer` (unanchored, so it matches `bossa:implementer`).
 The status line's badges come from reading caveman's and ponytail's flag files
 (`.caveman-active`, `.caveman-sessions/<session>.mode`, `.ponytail-active`); bossa does not run caveman's or
-ponytail's status line scripts.
+ponytail's status line scripts. A hook that rewrites Bash commands and approves them, as caveman's shrink hook
+did when fed an event by hand, probably makes a `permissions.deny` pattern miss and lets the command run
+(inferred). It rewrites operator-free commands that start with common tools (`gh` and `ls` were seen, `git` is on
+its list), so every rule of the example falls under it. Turn that hook off, or test the rule and keep a control on
+the server; see `## The guard`.
 
 ## What to put in your project's CLAUDE.md
 
@@ -836,6 +895,9 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   are prompt rules, and the guard leaves `git branch -d`, `git branch -D`, `git worktree remove` and `git push
   origin --delete` open to `git-ops`. The cleanup cannot tell a long-lived branch that was merged from a
   ticket branch, so protect such branches on the server.
+- The architect's stop before a hard-to-undo change is a rule in its prompt, kept by the model. The guard
+  covers git commands and the architect's own Bash and Agent calls; see `## The guard`, including the caveat
+  on deny rules.
 - Every 0.8.0 rule (the failure rules, the ticket check, what judges the work, the hard-to-undo question,
   the trailer, the handoff note, task worktrees and the pull request follow-up) is an instruction in the
   prompts. The guard hook is unchanged in 0.8.0 and enforces none of them.

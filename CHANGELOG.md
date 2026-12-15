@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0 - 2026-12-15
+
+- Candidate rule: besides a line for `REVIEW.md` or `CLAUDE.md`, the architect can name a lint rule or test case to add instead, and where it lives, when a script could detect the finding from a diff. The user still decides: a line or check is written or removed only through a spec the user's own message calls for.
+- Handoff note: the architect sends it again, on its own, when the user decides something the note does not hold yet, not only with a commit or when the user pauses the ticket. The cost is one small `git-ops` call per decision.
+- Guard section in the README: what the hook reads, what no hook stops, and a `permissions.deny` example with its limits. On Claude Code 2.1.347 in a headless run with deny and allow rules for `whoami` and `ls *`, `whoami` was denied and `ls -la` was not; a command shrinker's hook, fed one event by hand, answered `ls -la` with an allow and a rewritten command. That the rewrite is why the pattern missed is inferred.
+- Tested on Linux: the eight selftests pass: check_hosts 104, architect_guard 142, statusline 61, ship_mode 13, worker_style 11, stats 149, compare 126, codex_review 274; `check_hosts` confirms the host copies match their sources after the two rule edits. Not observed: an architect session naming a check under the changed candidate rule, and an architect session sending the note after a decision. Both changes are prompt rules.
+
 ## 0.12.0 - 2026-12-15
 
 - Review script: `hooks/codex_review.py` sends the committed changes between a base and HEAD, as one diff, to an OpenAI model through the user's Codex CLI login and prints the review inside a fence, marked as untrusted model output. It runs only when asked, by hand with `sh /path/to/bossa/hooks/py.sh codex_review.py --repo <project>` or with the command below. `--base`, `--model`, `--repo` and `--timeout` are optional; exit 0 is a printed review, 1 no accepted review, 2 a refusal before anything was sent. Codex runs in an empty directory with its shell, file-reading and agent tools turned off, the user's Codex config file ignored and an allowlisted environment. Uncommitted changes are not sent. The diff is sent as it is, with no secret scan, up to 256,000 bytes; a diff that is not UTF-8 or is larger is refused.
