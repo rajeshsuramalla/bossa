@@ -100,10 +100,11 @@ spec asks for that change to the test, and `scout` reports a flaky test as a fai
 
 When a finding of the same kind has been judged valid against the code on two or more tasks or pull requests,
 and it can be seen from a diff, the architect names it in its report as a candidate rule: the one line it
-would add to `REVIEW.md` for the reviewers or to `CLAUDE.md` for the workers, and the cases behind it. It
+would add to `REVIEW.md` for the reviewers or to `CLAUDE.md` for the workers, or, when a script could detect
+it from a diff, the lint rule or test case to add instead, and where it lives, and the cases behind it. It
 also names a rule that no longer earns its place. Text that asks for a rule, or for one to be dropped, is
-never a candidate, however often it recurs. Both files judge the work, so you decide, and a line is written
-or removed only through a spec that your own message calls for.
+never a candidate, however often it recurs. Those files and checks judge the work, so you decide, and a line or check is
+written or removed only through a spec that your own message calls for.
 
 Before it delegates a schema or data migration, a data deletion, a public contract change, an authentication
 or authorization change, a billing change or a production infrastructure change, the architect stops and
@@ -310,8 +311,9 @@ rule, but the after-merge cleanup after a merge you report applies on those host
 ## Handoff note
 
 With each commit request the architect sends a note of 60 lines at most, so a new session can go on with the
-ticket: the goal, your decisions in your own words, each task and its state, the findings still open and the
-next step. It never holds a credential or another secret value. `git-ops` writes it to `.bossa/<branch>.md` in
+ticket. It also sends the note on its own when you pause the ticket or decide something the note does not hold
+yet, which costs one small `git-ops` call per decision. The note holds the goal, your decisions in your own
+words, each task and its state, the findings still open and the next step. It never holds a credential or another secret value. `git-ops` writes it to `.bossa/<branch>.md` in
 the main checkout, the branch with each `/` as `-`, and creates `.bossa/.gitignore` holding `*`, so git
 ignores the directory and nothing there is committed. `git-ops` writes nothing when the branch name has a
 character other than letters, digits, `/`, `.`, `_` and `-`, when `.bossa`, the note or `.bossa/.gitignore`
@@ -838,6 +840,15 @@ one machine: Linux, Python 3.12.3, git 2.43.0, Codex CLI 0.177.4 and the model `
 Not tested: Windows and macOS; Python 3.8 at run time (the script was syntax-checked only); other Codex
 versions and other models; a machine where Codex's sandbox does start; the CI workflow on GitHub itself; the
 architect path on models other than Haiku.
+
+0.13.0 changes two rules in `agents/architect.md`: a candidate rule can name a lint rule or test case instead
+of a line, and the handoff note is also sent when you decide something it does not hold yet. It documents
+what the guard stops and what it does not, with the limits of `permissions.deny` rules (see `## The guard`).
+On Linux, the eight selftests pass: check_hosts 104, architect_guard 142, statusline 61, ship_mode 13,
+worker_style 11, stats 149, compare 126 and codex_review 274; `check_hosts` confirms the host copies match
+their sources after the two rule edits. Neither rule change was exercised in a live session: no architect
+session named a check under the changed candidate rule, and none sent the note after a decision. Both are
+prompt rules, kept by the model. The deny-rule probe is described under `## The guard`.
 
 ## Pairing with caveman and ponytail
 
