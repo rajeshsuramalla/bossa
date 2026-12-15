@@ -920,7 +920,6 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   bossa has no set of tickets to run the script on.
 - The check program's lookup through `shutil.which` has a mocked selftest case; a real `.cmd` on Windows is
   not covered by the selftest.
-- This repository's own `verify` skill lists six selftests and does not run `compare.py --selftest`.
 - `/bossa:compare` passes its arguments to the shell through the model, which is told to pass them character
   for character. Under a broad Bash allow rule or in auto mode a run can start without a prompt, so you do not
   see the command first.
