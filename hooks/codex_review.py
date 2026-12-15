@@ -538,7 +538,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
-    parser = Parser(description="Print a Codex review of the diff base...HEAD.")
+    parser = Parser(description="Print a Codex review of the diff base...HEAD.", allow_abbrev=False)
     parser.add_argument("--repo", default=".", help="root of the git work tree (default: .)")
     parser.add_argument("--base", help="base ref (default: what origin/HEAD points to)")
     parser.add_argument("--model", help="Codex model slug (default: the CLI's own)")
@@ -903,6 +903,9 @@ def _refusal_checks(bench: _Bench, check: Checker) -> None:
          "--timeout"),
         ("timeout word", ["--repo", repo, "--base", "main", "--timeout", "soon"], None,
          "--timeout"),
+        ("abbreviated --repo", ["--rep", repo, "--base", "main"], None, "unrecognized arguments"),
+        ("abbreviated --timeout", ["--repo", repo, "--tim", "1"], None, "unrecognized arguments"),
+        ("abbreviated --selftest", ["--self"], None, "unrecognized arguments"),
         ("timeout non-ascii digit", ["--repo", repo, "--base", "main", "--timeout", "١"],
          None, "--timeout"),
         ("no default branch", ["--repo", str(bench.nodefault)], None, "pass --base"),
