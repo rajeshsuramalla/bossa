@@ -1,0 +1,38 @@
+name: selftest
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run every hook selftest
+        shell: sh
+        run: |
+          failed=0
+          for script in hooks/*.py; do
+            name=$(basename "$script")
+            echo "::group::$name"
+            out=$(sh hooks/py.sh "$name" --selftest </dev/null 2>&1) && status=0 || status=$?
+            printf '%s\n' "$out"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::$name selftest exited $status"; failed=1
+            elif ! printf '%s\n' "$out" | grep -Eq 'selftest: [0-9]+ (cases|checks) passed$'; then
+              echo "::error::$name exited 0 but printed no selftest pass line"; failed=1
+            fi
+            if printf '%s\n' "$out" | grep -q 'skipping TOML checks'; then
+              echo "::error::$name skipped TOML checks: Python older than 3.11"; failed=1
+            fi
+          done
+          exit "$failed"

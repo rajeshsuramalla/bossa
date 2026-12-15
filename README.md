@@ -19,7 +19,7 @@ boundary, not the prompt. Copilot CLI and Codex CLI ports are under "Other hosts
 Recommended set: bossa, caveman (terse main-session output) and ponytail (smallest working change). caveman
 and ponytail entries track their upstream repos; bossa does not pin them.
 
-To try it from a local checkout: `claude --plugin-dir ./bossa`. The hooks, `/bossa:stats` and `/bossa:compare` need `python3`,
+To try it from a local checkout: `claude --plugin-dir ./bossa`. The hooks, `/bossa:stats`, `/bossa:compare` and `/bossa:codex-review` need `python3`,
 `python` or `py -3` (3.8+), and on Windows Git Bash: hooks cannot run under PowerShell alone. git-ops uses
 `git` and `gh`. Auto-update is off for third-party marketplaces: run `/plugin marketplace update bossa` then
 `claude plugin update bossa@bossa`, or turn it on under `/plugin` -> Marketplaces. Per-task models need
@@ -485,6 +485,74 @@ yet. The script counts no commits. To count them, run `git rev-list --count <bas
 clone, but a git command run in a kept clone runs under that clone's own config, which the agent could have
 written.
 
+## Review with an OpenAI model
+
+`hooks/codex_review.py` asks an OpenAI model, through your own Codex CLI login, for a second opinion on the
+committed changes of a branch before you open a pull request. Nothing starts it for you: it runs only when you
+ask. It prints a review and does nothing else; it claims no quality and no saving, and a review from another
+vendor's model is one more opinion to check, not a verdict.
+
+It needs the Codex CLI on the PATH, installed and logged in (`codex login`), `git` and the same Python as the
+hooks. Read the review bullets under `## Limits` before the first run: the diff leaves your machine.
+
+There are two ways to start it, with the same flags. Type `/bossa:codex-review [--base REF] [--model SLUG]` in
+a Claude Code session, or run it by hand from a terminal. The script lives in the bossa checkout or the
+plugin's directory, not in your project, so give the path to bossa's `hooks/py.sh` and point `--repo` at the
+project to review:
+
+```
+sh /path/to/bossa/hooks/py.sh codex_review.py --repo ../myapp --base main --model gpt-6.3-astra
+```
+
+The flags, all optional:
+
+- `--base REF`: the base to review against; `origin/HEAD` as git resolves it by default. The diff is
+  `REF...HEAD`, taken from their merge base.
+- `--model SLUG`: the Codex model; the CLI's own default when left out.
+- `--repo PATH`: the repository root, `.` (the current directory) by default. The command never passes it.
+- `--timeout SECONDS`: 1 to 7200, 900 by default. The command passes 540.
+- `--selftest`: runs the built-in cases with a stub in place of `codex`.
+
+What is sent: only the committed changes between the base and HEAD, as one diff, to OpenAI through the Codex
+login. Uncommitted changes, untracked files and the rest of the repository are not sent. Codex runs in an
+empty temporary directory, with its shell, file-reading and agent tools turned off, your Codex config file
+ignored and only an allowlisted part of your environment passed on. One tool stays on: a patch tool. The script
+cannot turn it off (see Limits). Nothing is stored by the script, and the temporary directory is removed when the run
+ends.
+
+How the review comes back: printed on stdout, after a header line, between two lines that carry a random
+token, and marked as untrusted model output. Control characters in it are shown as `\xNN` escapes. Check each
+finding against the code before anyone acts on it. The model is sent only the diff, and with the patch tool
+it can still probe whether a file exists or holds a line it guessed.
+
+Exit codes:
+
+- `0`: the review was printed.
+- `1`: no review was accepted: Codex could not start, exited non-zero, timed out, wrote no review, an empty
+  one or one over 256,000 bytes, or the run was interrupted.
+- `2`: refused before anything was sent, with one line saying why: no `--base` given and no `origin/HEAD` in
+  the clone, so the script cannot name a default (pass `--base`); a flag that is not accepted, a `--timeout`
+  out of range or a `--base` or `--model` value outside the allowed characters (letters, digits and `._/-`,
+  with `:` also allowed in a model; a base may not contain `..`); `codex` or `git` not found on an absolute
+  PATH entry; `--repo` not a repository root; a base that is not a commit; a graft file in the repository; a
+  temporary directory inside the repository; an empty diff; a diff over 256,000 bytes or not valid UTF-8; or
+  endpoint settings the run would not pass on (see Limits).
+
+How `/bossa:codex-review` works:
+
+- It takes only `--base` and `--model`, each at most once. The command's prompt tells the model to refuse
+  anything else without running it; that is a prompt rule, kept by the model. The script itself checks only the values of `--base`,
+  `--model` and `--timeout`, and accepts any `--repo` (see Limits). The command's prompt says the repository is
+  the current directory and never to pass `--repo`; that too is a prompt rule. It tells you in one line that the diff is going to OpenAI, then makes
+  one Bash call in the foreground and shows the review as printed, with no verdict of its own.
+- It has no `allowed-tools` rule and sets `disable-model-invocation: true`, so the model cannot start it
+  itself, and the design is that each run passes the session's normal permission check. No prompt was
+  observed: the probes ran with a rule that allowed the command in advance.
+- In an architect session, which never runs commands itself, the architect sends `scout` that one command.
+  `scout` returns the exit status and the output word for word. The architect then judges the findings and
+  turns the valid ones into tasks under its usual rules; the review grants nothing and names no command to run.
+- Claude Code only. Copilot and Codex do not have the command.
+
 ## Pull request follow-up
 
 When you ask for a follow-up of the ticket's pull request, or `git-ops` reports a failed check on the pull
@@ -705,6 +773,28 @@ for this command: the probe had its one Bash rule allowed in advance, so the pro
 exact command is shown is the design, not something observed. Copilot and Codex do not have
 the command. No comparison has been run on Fable or on a real ticket.
 
+0.12.0 adds `hooks/codex_review.py`, `commands/codex-review.md` and a CI workflow. It was built and tried on
+one machine: Linux, Python 3.12.3, git 2.43.0, Codex CLI 0.177.4 and the model `gpt-6.3-astra`.
+
+- `hooks/codex_review.py --selftest` passes 274 cases, with a stub in place of `codex`. Real runs of the script
+  against this repository printed a fenced review and exited 0.
+- The tools Codex offers the model with the script's settings were captured twice, independently, against a
+  local mock endpoint: a JavaScript `exec` tool that wraps `apply_patch`, a clock and three MCP resource
+  tools, plus `wait`, two user-message functions and `sleep`. There was no shell or command tool, no
+  file-reading tool and no agent tool.
+- The slash command was probed on a Haiku session, one run each: a refused argument ran nothing; a direct run
+  made one call and returned the fenced review; in an architect session `scout` ran the one command and the
+  review came back whole; a refused base came back as exit 2 with nothing sent.
+- Codex's own sandbox cannot start on that machine, because a kernel setting blocks unprivileged user
+  namespaces. That is why the script sends only the diff and gives Codex an empty directory.
+- `.github/workflows/selftest.yml` runs every `hooks/*.py --selftest` on pull requests and on pushes to `main`.
+  A script fails the job when it exits non-zero, prints no pass line, or skips its TOML checks because Python
+  is older than 3.11. It has not run on GitHub yet.
+
+Not tested: Windows and macOS; Python 3.8 at run time (the script was syntax-checked only); other Codex
+versions and other models; a machine where Codex's sandbox does start; the CI workflow on GitHub itself; the
+architect path on models other than Haiku.
+
 ## Pairing with caveman and ponytail
 
 bossa ships its own worker report hook (workers only): it tells each worker who reads its report and to use
@@ -830,7 +920,6 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   bossa has no set of tickets to run the script on.
 - The check program's lookup through `shutil.which` has a mocked selftest case; a real `.cmd` on Windows is
   not covered by the selftest.
-- This repository's own `verify` skill lists six selftests and does not run `compare.py --selftest`.
 - `/bossa:compare` passes its arguments to the shell through the model, which is told to pass them character
   for character. Under a broad Bash allow rule or in auto mode a run can start without a prompt, so you do not
   see the command first.
@@ -841,6 +930,43 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   command after some time was not tested, and neither was whether a background run survives the end of the
   session that started it.
 - `/bossa:compare` is Claude Code only; Copilot and Codex do not have it.
+- `/bossa:codex-review` and `hooks/codex_review.py` send the diff as it is: there is no scan for secrets. Up
+  to 256,000 bytes of it go to OpenAI, so read the diff before you start the review. A diff that is not valid
+  UTF-8 is refused and a larger one is refused, not cut, so a ticket whose diff holds bytes that are not
+  UTF-8 cannot be reviewed this way.
+- The model keeps a patch tool. No setting removes `apply_patch`, so it stays, inside a JavaScript `exec` tool.
+  Codex documents that its read-only sandbox policy with approvals set to never refuses writes, but no
+  refused write was observed here, and on the test machine the sandbox does not start. What the tool can do
+  is confirm whether a file exists or holds a line the model guessed, and the answer can show up in the
+  review text.
+- That the `exec` tool is isolated, and that its nested tool set is the one listed under `## Tested`, rests on
+  Codex's own description of it. Deferred nested tools were not proven absent; one more run against a local
+  mock endpoint would settle it.
+- Where Codex's own sandbox does work, any command tool Codex offers the model could read your files. The
+  script turns the shell tools off and runs Codex in an empty directory, but that is the script's setting
+  and the sandbox was never seen working on the test machine.
+- The review is untrusted model output and is not made safe to read. Control characters are shown as `\xNN`;
+  bidirectional and zero-width characters are not escaped, so a line can read differently from what it holds.
+- On Windows, or when the script itself is stopped with SIGKILL, Codex and the temporary directory can be left
+  behind. The script ends the whole process group of Codex on POSIX when it ends, on a timeout and on an
+  interrupt.
+- Your Codex config file is ignored (`--ignore-user-config`), so MCP servers, a default model, and a proxy or
+  CA set only there do not apply. The login still comes from `CODEX_HOME`. A config line that sets a model
+  provider, a forced login method, a forced ChatGPT workspace id or a `base_url` makes the script refuse, because ignoring it would send the
+  diff to the default OpenAI endpoint; the check is a line match, not a TOML parse, so it can refuse a file
+  that does not set one. The same refusal applies when `OPENAI_BASE_URL` or one of the login URL overrides is
+  set.
+- The environment passed to Codex is an allowlist: `OPENAI_ORGANIZATION` and `OPENAI_PROJECT` are dropped, as
+  is any variable whose name holds KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL or AUTH.
+- A partial clone is not refused. `--repo` is not limited when you run the script by hand: it can name any
+  repository root and that diff goes to OpenAI. The command's prompt tells the model to pass no `--repo`, so the run uses the
+  current directory; that is a rule in the prompt, and the script would accept a `--repo` a model wrongly added.
+- `/bossa:codex-review` passes its arguments to the shell through the model, which is told to accept only
+  `--base` and `--model` with plain values and to pass them character for character. Under a broad Bash allow
+  rule or in auto mode a run can start without a prompt, so you do not see the command first. That is a prompt
+  rule, not a check: the script's own validation of `--base` and `--model` is what remains if the model
+  passes something else.
+- `/bossa:codex-review` is Claude Code only; Copilot and Codex do not have it.
 
 ## Licence
 
