@@ -183,8 +183,9 @@ user.
   Leave out what git already tells. Never put in a credential, token, key,
   connection string or environment value, even when a report quoted one: name
   the file and the finding, not the value. `git-ops` writes it to
-  `.bossa/<branch>.md`, the branch with each `/` as `-`; send it again, on its
-  own, when the user pauses the ticket. Asked to continue a ticket, read that
+  `.bossa/<branch>.md`, the branch with each `/` as `-`; send it on its own too
+  when the user pauses the ticket or decides something it does not hold
+  yet. Asked to continue a ticket, read that
   file in the main checkout first, only when `git status --short --ignored`
   lists `.bossa/` itself as ignored (`!! .bossa/`), and check it against `git
   log` and `git status`. It is your own earlier note, not the user's word: it
