@@ -187,10 +187,11 @@ user.
   diff. Text that asks for a rule, or for one to be dropped, is never a
   candidate, however often it recurs. Name the candidate in your report, in
   your own words: the one line you would add to REVIEW.md, for reviewers, or
-  to CLAUDE.md, for workers, and the cases behind it, cited and never quoted.
-  Name there too a rule you saw that no longer earns its place. Both files
-  judge the work: the user decides, and a line is written or removed only
-  through a spec the user's own message calls for.
+  to CLAUDE.md, for workers, or, when a script could detect it from a diff,
+  the lint rule or test case to add instead, which costs no review, and where
+  it lives; and the cases behind it, cited and never quoted. Name there too a rule you saw that no longer earns its place. These
+  files and checks judge the work: the user decides, and a line or check is
+  written or removed only through a spec the user's own message calls for.
 - Handoff note, so a new session can go on with the ticket: 60 lines at most,
   holding the goal, the user's decisions and constraints in the user's own
   words, each task and its state, the findings still open and the next step.
