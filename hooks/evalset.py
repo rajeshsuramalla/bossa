@@ -34,6 +34,7 @@ EXIT_REFUSED = 2
 EXIT_SELFTEST_FAILED = 1
 
 ARMS = ("single", "bossa")
+PERMISSION_MODES = ("acceptEdits", "auto", "dontAsk")
 COMPARE_SCRIPT = Path(__file__).resolve().parent / "compare.py"
 DEFAULT_TICKETS = Path(__file__).resolve().parent.parent / "evals" / "tickets"
 PROMPT_FILE = "prompt.md"
@@ -54,7 +55,12 @@ NOT_RUN = "-"
 BASE_PASSED = "base check passed: tests nothing"
 ARM_FAILED = "arm failed"
 ARM_ERROR = "ended in error, figures partial"
+ARM_DENIED = "%d permission denial(s)"
 GIT_ENTRY = ".git"
+CLAUDE_ENTRY = ".claude"
+FORBIDDEN_ENTRIES = (GIT_ENTRY, CLAUDE_ENTRY)
+SETTINGS_NOTE = (
+    "settings files the agent session loads (yours or a repository ticket's) can add more")
 FAIL_PREFIX = "FAIL:"
 COMMIT_MESSAGE = "ticket start"
 GIT_IDENTITY = ["-c", "user.name=evalset", "-c", "user.email=evalset@example.com",
@@ -155,11 +161,11 @@ def repo_ticket(directory: Path, name: str) -> Ticket:
 
 
 def unsafe_entry(directory: Path) -> Optional[Path]:
-    """Return the first symlink or .git entry at any depth under directory, or None."""
+    """Return the first symlink, .git or .claude entry at any depth under directory, or None."""
     for current, dirs, files in os.walk(str(directory)):
         for entry in dirs + files:
             path = os.path.join(current, entry)
-            if entry.lower() == GIT_ENTRY or os.path.islink(path):
+            if entry.lower() in FORBIDDEN_ENTRIES or os.path.islink(path):
                 return Path(path)
     return None
 
@@ -193,8 +199,8 @@ def load_ticket(root: Path, name: str) -> Ticket:
                               CHECK_FILE, ", ".join(missing) or "-", ", ".join(wrong) or "-"))
     link = unsafe_entry(directory)
     if link is not None:
-        raise TicketError("%s: %s is a symlink or a %s entry; neither is allowed" % (
-            name, link, GIT_ENTRY))
+        raise TicketError("%s: %s is a symlink, a %s entry or a %s entry; none is allowed" % (
+            name, link, GIT_ENTRY, CLAUDE_ENTRY))
     return Ticket(name, directory, None, None, check_string(directory / CHECK_FILE))
 
 
@@ -241,8 +247,13 @@ def refusal(args: argparse.Namespace) -> Optional[str]:
     problem = cap_problem(args.max_budget_usd)
     if problem:
         return problem
-    if args.model is not None and (not args.model or args.model.startswith("-")):
-        return "--model must not be empty or start with '-': %r" % args.model
+    values = [("--model", args.model), ("--permission-mode", args.permission_mode)]
+    for name, value in values + [("--allow", rule) for rule in args.allow]:
+        if value is not None and (not value or value.startswith("-")):
+            return "%s must not be empty or start with '-': %r" % (name, value)
+    if args.permission_mode is not None and args.permission_mode not in PERMISSION_MODES:
+        return "--permission-mode must be one of %s: %r" % (
+            ", ".join(PERMISSION_MODES), args.permission_mode)
     return None
 
 
@@ -255,6 +266,10 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--ticket", action="append", default=[], help="run only this ticket")
     parser.add_argument("--model", help="main model of both arms (compare.py's default if absent)")
     parser.add_argument("--arm", choices=ARMS + ("both",), help="run one arm only")
+    parser.add_argument("--permission-mode", help="permission mode of the agents "
+                        "(compare.py's default if absent)")
+    parser.add_argument("--allow", action="append", default=[],
+                        help="permission rule for the agents, repeatable (none if absent)")
     parser.add_argument("--workdir", help="where sources, runs and the summary go (default: temp)")
     parser.add_argument("--selftest", action="store_true", help="run the built-in cases")
     args = parser.parse_args(argv)
@@ -275,6 +290,13 @@ def worst_case(ticket_count: int, arms: int, cap_text: str) -> str:
         format(cap * ticket_count * arms, "f"), ticket_count, arms, format(cap, "f"))
 
 
+def permission_line(args: argparse.Namespace) -> str:
+    """Return the line naming the permission mode and allow rules the agents get."""
+    mode = escape(args.permission_mode) if args.permission_mode else "compare.py's default mode"
+    rules = escape(", ".join(args.allow)) if args.allow else "none"
+    return "evalset: permission mode: %s; allow rules typed: %s; %s" % (mode, rules, SETTINGS_NOTE)
+
+
 def prepare_source(ticket: Ticket, workdir: Path) -> str:
     """Return the repository compare.py clones; a files-based ticket gets a fresh one."""
     if ticket.repo is not None:
@@ -293,7 +315,7 @@ def prepare_source(ticket: Ticket, workdir: Path) -> str:
 def build_compare_argv(
     command: Sequence[str], ticket: Ticket, repo: str, args: argparse.Namespace, run_dir: Path,
 ) -> List[str]:
-    """Build the compare.py command line; --model, --arm and --branch only when given."""
+    """Build the compare.py command line; the optional flags only when given."""
     argv = list(command) + [
         "--repo", repo, "--prompt-file", str(ticket.prompt_file), "--check", ticket.check,
         "--max-budget-usd", args.max_budget_usd, "--workdir", str(run_dir),
@@ -301,6 +323,10 @@ def build_compare_argv(
     for flag, value in (("--model", args.model), ("--arm", args.arm), ("--branch", ticket.branch)):
         if value is not None:
             argv += [flag, value]
+    if args.permission_mode is not None:
+        argv += ["--permission-mode", args.permission_mode]
+    for rule in args.allow:
+        argv += ["--allow", rule]
     return argv
 
 
@@ -319,8 +345,10 @@ def read_result(run_dir: Path) -> List[Dict[str, object]]:
 
 
 def is_number(value: object) -> bool:
-    """True for an int or float that is not a bool."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """True for a finite int or float that is not a bool."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return isinstance(value, int) or math.isfinite(value)
 
 
 def make_row(name: str, record: Dict[str, object]) -> Dict[str, object]:
@@ -328,7 +356,7 @@ def make_row(name: str, record: Dict[str, object]) -> Dict[str, object]:
     row: Dict[str, object] = {"ticket": name, "arm": record["arm"]}
     for key in ("check", "base_check"):
         row[key] = str(record.get(key, UNKNOWN))
-    for key in ("cost", "tokens", "workers", "seconds"):
+    for key in ("cost", "tokens", "workers", "seconds", "denials"):
         value = record.get(key)
         row[key] = value if is_number(value) else None
     row["failed"] = record.get("failed") is True
@@ -383,6 +411,8 @@ def table_cells(runs: Sequence[TicketRun]) -> Iterator[List[str]]:
         for row in run.rows:
             notes = [BASE_PASSED] if row["tests_nothing"] else []
             notes += [ARM_FAILED] if row["failed"] else []
+            if row["denials"]:
+                notes.append(ARM_DENIED % row["denials"])
             if row["is_error"]:
                 notes.append("%s%s" % (ARM_ERROR, " (subtype %s)" % row["subtype"]
                                        if row["subtype"] else ""))
@@ -442,6 +472,7 @@ def run_all(
 ) -> int:
     """Run every ticket, print the summary, write summary.json; compare_command is required."""
     print(worst_case(len(tickets), arm_count(args), args.max_budget_usd), flush=True)
+    print(permission_line(args), file=sys.stderr, flush=True)
     runs = [run_ticket(ticket, args, workdir, compare_command) for ticket in tickets]
     totals = arm_totals(runs)
     errors = ["%s: %s" % (run.name, run.error) for run in runs if run.error]
@@ -450,6 +481,7 @@ def run_all(
     print("Sources, runs and raw results are kept in %s." % workdir)
     written = write_summary(workdir, {
         "max_budget_usd": args.max_budget_usd, "model": args.model, "arm": args.arm,
+        "permission_mode": args.permission_mode, "allow": args.allow,
         "tickets": [run.name for run in runs], "rows": [row for run in runs for row in run.rows],
         "arms": totals, "errors": errors,
     })
@@ -677,6 +709,9 @@ def _invalid_ticket_checks(root: Path, repo: Path, check: Checker) -> None:
         (".git file", lambda t: _write(
             _files_ticket(t.parent, t.name) / REPO_DIR / GIT_ENTRY, "gitdir: /elsewhere"),
          GIT_ENTRY + " entry"),
+        (".Claude directory at depth", lambda t: _write(
+            _files_ticket(t.parent, t.name) / REPO_DIR / "sub" / ".Claude" / "settings.json", "{}"),
+         CLAUDE_ENTRY + " entry"),
     ]
     probe = root / "symlink-probe"
     try:
@@ -729,10 +764,19 @@ def _refusal_checks(root: Path, check: Checker) -> None:
         ("text cap", ["--max-budget-usd", "lots"], "not a number"),
         ("dash model", ["--model=-x"], "--model"),
         ("empty model", ["--model="], "--model"),
+        ("unknown mode", ["--permission-mode", "bypassPermissions"], "--permission-mode"),
+        ("empty mode", ["--permission-mode="], "--permission-mode"),
+        ("dash mode", ["--permission-mode=-x"], "--permission-mode"),
+        ("empty allow", ["--allow="], "--allow"),
+        ("dash allow", ["--allow=-x"], "--allow"),
+        ("dash allow after a good one", ["--allow", "Bash(ls)", "--allow=-x"], "--allow"),
     ):
         args = parse_args(["--max-budget-usd", "1"] + flags)
         check("refuses " + label, want in (refusal(args) or ""), True)
     check("accepts a plain cap and model", refusal(_args("--model", "haiku")), None)
+    check("accepts every compare.py mode and an allow rule", [refusal(_args(
+        "--permission-mode", mode, "--allow", "Bash(pytest:*)")) for mode in PERMISSION_MODES],
+        [None] * len(PERMISSION_MODES))
     check("accepts an exponent cap", refusal(parse_args(["--max-budget-usd", "1e-1"])), None)
 
     for label, argv in (("no cap", []), ("bad arm", ["--max-budget-usd", "1", "--arm", "x"])):
@@ -771,6 +815,9 @@ def _refusal_checks(root: Path, check: Checker) -> None:
         ("unknown ticket", ["--ticket", "nope"], "unknown ticket"),
         ("unsafe ticket", ["--ticket", "../x"], "unsafe ticket name"),
         ("no tickets", [], "no tickets"),
+        ("bad mode", ["--permission-mode", "plan"], "--permission-mode"),
+        ("empty allow rule", ["--allow", ""], "--allow"),
+        ("flag as allow rule", ["--allow=--x"], "--allow"),
         ("missing tickets dir", ["--tickets", str(root / "absent")], "not a directory"),
     ):
         err = io.StringIO()
@@ -802,6 +849,12 @@ def _argv_checks(root: Path, check: Checker) -> None:
                               run_dir)
     check("argv carries model and arm when given", full[len(plain):], [
         "--model", "haiku", "--arm", "bossa"])
+    check("neither permission flag given, argv has neither",
+          ("--permission-mode" in plain, "--allow" in plain), (False, False))
+    both = build_compare_argv(command, alpha, "/src", _args(
+        "--allow", "Read", "--permission-mode", "dontAsk", "--allow", "Bash(pytest:*)"), run_dir)
+    check("argv carries mode and allow rules in the order typed", both[len(plain):], [
+        "--permission-mode", "dontAsk", "--allow", "Read", "--allow", "Bash(pytest:*)"])
     check("argv carries the branch of a repository ticket", build_compare_argv(
         command, gamma, str(repo), _args(), run_dir)[-2:], ["--branch", "main"])
     check("cap text goes through unchanged", build_compare_argv(
@@ -822,6 +875,23 @@ def _argv_checks(root: Path, check: Checker) -> None:
               (compare.refusal(parsed, "claude"), compare.split_check(parsed.check),
                parsed.max_budget_usd, parsed.model),
               (None, split_check(ticket.check), 0.5, "haiku"))
+    both = build_compare_argv(command, alpha, source, _args(
+        "--allow", "Read", "--permission-mode", "dontAsk", "--allow", "Bash(pytest:*)"),
+        root / "wd-argv" / "alpha" / RUN_DIR)
+    parsed = compare.parse_args(both[len(command):])
+    check("compare.py parses and accepts the permission flags", (
+        compare.refusal(parsed, "claude"), parsed.permission_mode, parsed.allow),
+        (None, "dontAsk", ["Read", "Bash(pytest:*)"]))
+    check("accepted modes equal compare.py's", PERMISSION_MODES, compare.PERMISSION_MODES)
+    check("permission line with neither flag", permission_line(_args()),
+          "evalset: permission mode: compare.py's default mode; allow rules typed: none; "
+          + SETTINGS_NOTE)
+    check("permission line with both", permission_line(_args(
+        "--permission-mode", "auto", "--allow", "Read", "--allow", "Bash(ls)")),
+        "evalset: permission mode: auto; allow rules typed: Read, Bash(ls); " + SETTINGS_NOTE)
+    check("permission line escapes typed values", permission_line(_args(
+        "--allow", "Read\x1b[31m\nforged")), "evalset: permission mode: compare.py's default "
+        "mode; allow rules typed: Read\\x1b[31m\\nforged; " + SETTINGS_NOTE)
     check("worst case line", worst_case(3, 2, "0.50"),
           "evalset: worst case $3.00 = 3 ticket(s) x 2 arm(s) x $0.50 cap")
     check("worst case with exponent cap", worst_case(2, 1, "1e-1"), "evalset: worst case $0.2 = "
@@ -968,6 +1038,42 @@ def _run_checks(root: Path, check: Checker) -> None:
     check("one arm worst case", out.splitlines()[0],
           "evalset: worst case $0.50 = 1 ticket(s) x 1 arm(s) x $0.50 cap")
     check("one arm summary has no bossa line", "bossa:" in out, False)
+
+    code, out, err, workdir = _scenario(
+        root, "perm", all_tickets[:1], one, "--permission-mode", "dontAsk", "--allow", "Read")
+    argv = json.loads((root / "canned-perm" / "alpha.argv").read_text(encoding="utf-8"))
+    check("mode and allow reach compare.py, whose own parser accepts them", (code, argv[-4:]),
+          (EXIT_OK, ["--permission-mode", "dontAsk", "--allow", "Read"]))
+    check("the permission line is printed before the first run", err.splitlines()[:2], [
+        "evalset: permission mode: dontAsk; allow rules typed: Read; " + SETTINGS_NOTE,
+        "evalset: alpha: running compare.py"])
+    recorded = json.loads((workdir / SUMMARY_FILE).read_text(encoding="utf-8"))
+    check("summary.json records the mode and allow rules of the run",
+          (recorded["permission_mode"], recorded["allow"]), ("dontAsk", ["Read"]))
+    _, _, err, workdir = _scenario(root, "perm-default", all_tickets[:1], one)
+    recorded = json.loads((workdir / SUMMARY_FILE).read_text(encoding="utf-8"))
+    check("summary.json records no mode and no rules when none were typed",
+          (recorded["permission_mode"], recorded["allow"]), (None, []))
+    argv = json.loads((root / "canned-perm-default" / "alpha.argv").read_text(encoding="utf-8"))
+    check("without the flags compare.py gets neither and the line says so", (
+        "--permission-mode" in argv, "--allow" in argv, err.splitlines()[0]),
+        (False, False, "evalset: permission mode: compare.py's default mode; "
+                       "allow rules typed: none; " + SETTINGS_NOTE))
+
+    nan, inf = float("nan"), float("inf")
+    code, out, _, workdir = _scenario(root, "nonfinite", all_tickets[:1], {"alpha": (_canned(
+        _record("single", denials=nan, cost=inf, tokens=nan, workers=-inf, seconds=nan)), 0)})
+    row = json.loads((workdir / SUMMARY_FILE).read_text(encoding="utf-8"))["rows"][0]
+    check("a non-finite figure in result.json is no number: the summary is still written", (
+        code, [row[key] for key in ("denials", "cost", "tokens", "workers", "seconds")]),
+        (EXIT_OK, [None] * 5))
+    code, out, _, workdir = _scenario(root, "denied", all_tickets[:1], {"alpha": (_canned(
+        _record("single", denials=3), _record("bossa")), 0)})
+    rows = json.loads((workdir / SUMMARY_FILE).read_text(encoding="utf-8"))["rows"]
+    notes = [line for line in out.splitlines() if line.startswith("alpha")]
+    check("an arm with denials is marked and counted, one without is not", (
+        code, [row["denials"] for row in rows], notes[0].endswith(ARM_DENIED % 3),
+        ARM_DENIED[:4] in notes[1]), (EXIT_OK, [3, 0], True, False))
 
     code, out, err, workdir = _scenario(root, "missing", all_tickets[:2], {
         "alpha": (None, 0), "beta": (_canned(_record("single"), _record("bossa")), 0)})
