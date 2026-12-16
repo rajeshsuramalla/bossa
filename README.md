@@ -361,7 +361,7 @@ checks are selftests.
 `hooks/compare.py` answers one question for one ticket: what does the work cost with `bossa:architect`, and
 what does the same work cost with a single agent? It runs the ticket twice with headless `claude -p`, once
 per arm, each in its own clone, and prints the two results side by side. It measures; it claims no saving,
-and one run per arm is one sample.
+and one run per arm is one sample. `## Eval set` runs it over a fixed list of tickets.
 
 There are two ways to start a run, with the same flags. Run it by hand from a terminal with `sh hooks/py.sh
 compare.py ...`, or type `/bossa:compare ...` in a Claude Code session that was not started as
@@ -433,6 +433,12 @@ Both arms get `--output-format json`, the same `--model`, `--permission-mode`, `
 Agent`; the bossa arm adds `--agent bossa:architect`. The bossa arm runs the plugin installed in Claude Code,
 not the checkout the script is run from. Both arms load your own settings, plugins and hooks alike.
 
+Every child process the script starts (its git calls, the check and the agent session) starts without the 15
+variables that `git rev-parse --local-env-vars` lists on git 2.43.0, such as `GIT_DIR`, `GIT_WORK_TREE` and
+`GIT_CONFIG`. Without that, a run started from a git hook or from a rebase with `--exec` could commit into the
+caller's repository. Other `GIT_` variables, such as `GIT_AUTHOR_NAME` and `GIT_SSH_COMMAND`, still reach the
+agent session and the check. That the dropped list is the one git prints was read from git 2.43.0 only.
+
 It refuses with exit 2, before anything is cloned or spent, when `--repo` is not a git repository; the prompt
 file is missing or empty; `--check` holds no command; the cap is not a number above 0; `claude` is not found;
 `--workdir` exists and is not an empty directory, or is inside `--repo`, also through a link; or a `--allow`,
@@ -487,6 +493,116 @@ yet. The script counts no commits. To count them, run `git rev-list --count <bas
 clone, but a git command run in a kept clone runs under that clone's own config, which the agent could have
 written.
 
+## Eval set
+
+`hooks/evalset.py` replays a fixed list of tickets through `hooks/compare.py`, so that one question gets more
+than one ticket behind it: what does the work cost with `bossa:architect`, and what does it cost with a
+single agent? Each ticket runs in both arms, in a clone, with a hidden check that says whether the work was
+done. The script prints one table and writes `summary.json`. It measures; it claims no saving and no quality,
+and it does not say that bossa is better or worse. Every run spends money and runs unattended agent sessions
+with your own rights. It is Claude Code only and needs what `compare.py` needs. Read the eval set bullets under
+`## Limits` before the first run, and `## Compare with a single agent` for what each arm does.
+
+Five tickets ship in `evals/tickets/`, each a small project with a trap that a first, obvious solution falls
+into. The ticket text states the requirement the trap breaks, and the hidden check tests it:
+
+- `split-bill`: an arithmetic remainder.
+- `rate-cache`: a race between threads.
+- `user-search`: unsafe input.
+- `rename-export`: a caller that the change misses.
+- `save-report`: data lost on the error path.
+
+The cap is per arm and per ticket. The one live run so far, `split-bill` on Haiku, did not separate the arms,
+because both agents solved it, and its bossa arm used $0.4765 of a $0.50 cap.
+
+Start a run by hand from a terminal. The script lives in the bossa checkout or the plugin's directory, not in
+your project, so give the path to bossa's `hooks/py.sh`, from any directory:
+
+```
+sh /path/to/bossa/hooks/py.sh evalset.py --max-budget-usd 0.50 --model haiku
+```
+
+One ticket, one arm, with a permission rule and a work directory of your own:
+
+```
+sh /path/to/bossa/hooks/py.sh evalset.py --max-budget-usd 0.50 --model haiku --ticket split-bill \
+  --arm single --permission-mode acceptEdits --allow "Bash(python -m unittest *)" --workdir ../evalset-run1
+```
+
+There is no slash command for it.
+
+The flags; only `--max-budget-usd` is required:
+
+- `--max-budget-usd N`: the cap for each arm of each ticket, handed to `compare.py` unchanged. `compare.py`
+  hands it to the CLI as its own cap.
+- `--tickets DIR`: the tickets directory, `evals/tickets` in the bossa checkout by default. Every
+  subdirectory whose name does not start with a dot is a ticket, run in sorted order.
+- `--ticket NAME`: run only this ticket; repeatable, run in the order given.
+- `--model ALIAS`: the main model of both arms; `compare.py`'s default (`fable`) when left out.
+- `--arm single|bossa|both`: which arm to run; `both` by default.
+- `--permission-mode MODE` and `--allow RULE` (repeatable): handed to `compare.py` as typed, and not at all
+  when not typed. See the permissions paragraph below.
+- `--workdir DIR`: where sources, runs and the summary go; a new temporary directory by default.
+- `--selftest`: runs the built-in cases with a stub in place of `compare.py`, so no `claude` is started and
+  nothing is spent.
+
+The cap is per arm and per ticket, so the most a run can spend is the cap times the tickets times the arms.
+The script prints that as its first line before anything is spent, for the command above:
+`evalset: worst case $5.00 = 5 ticket(s) x 2 arm(s) x $0.50 cap`. It is a worst case if the CLI's cap
+holds; the cap bounds the cost, not the choice of models (see `## Limits`). Tickets run one after another, and
+there is no timeout.
+
+It refuses with exit 2, before anything is spent, when the cap is not a number above 0; a `--model`,
+`--permission-mode` or `--allow` value is empty or starts with `-`; the permission mode is not `acceptEdits`,
+`auto` or `dontAsk`; a ticket is invalid or unknown, or a name is given twice; `--workdir` exists and is not
+an empty directory, or lies inside the repository of a repository-based ticket. Exit 0 means every ticket gave
+a result, whatever the checks said. Exit 1 means a ticket gave none (`compare.py` exited non-zero or wrote no
+usable `result.json`) or `summary.json` could not be written; the `failed:` lines say which.
+
+The table has one row per ticket and arm, with the columns `TICKET ARM CHECK BASE COST TOKENS WORKERS TIME
+NOTE`, and the figures are `compare.py`'s. Lines follow for each arm (checks passed, arms that ended in an
+error, total cost) and for each ticket that failed, then the work directory. The NOTE column carries:
+
+- `base check passed: tests nothing`: the check passed before the agent ran, so a pass on that ticket proves
+  nothing.
+- `arm failed`: `compare.py` reports that arm as failed.
+- `N permission denial(s)`: the CLI refused that many tool calls, and a denied run did less work.
+- `ended in error, figures partial`: the CLI's result was an error, such as a spent cap, with its subtype
+  when it has one.
+
+The work directory keeps everything and deletes nothing: per ticket a `source` directory (a files-based ticket
+only), a `run` directory that is `compare.py`'s work directory, with its clones and raw results, and
+`summary.json` with the rows, the totals per arm, the errors, the cap, the model, the permission mode and the
+allow rules.
+
+Permissions. A headless session cannot ask, so `compare.py` runs with its default mode, `acceptEdits`, and no
+allow rules. That mode is documented to let the agents edit files and to deny most shell commands; in the one
+live run only this was observed: the test runs and the commit were denied. Type `--allow` rules for the
+commands the tickets need if you want the agents to run them. The script prints the mode and the rules before
+the first run and records them in `summary.json`. The rules typed are not all that is allowed: each session
+also loads your own Claude settings, plugins and hooks, as it does under `compare.py`, so a result depends on
+those settings, and the line says so. Results made under different modes, rules or settings are not
+comparable.
+
+Writing a ticket. A ticket is a directory under `--tickets` with a `prompt.md`, in one of two layouts:
+
+- Files-based, as the shipped five: `repo/` (the starting files), `check.py` (the hidden check), `naive/` (files
+  laid over `repo/` that the trap catches) and `solution/` (files laid over `repo/` that solve it). The script
+  makes a git repository of `repo/` in the work directory for each run and runs `check.py` with the Python that
+  runs the script. The directory holds no symlink and no `.git` or `.claude` entry at any depth.
+- Repository-based, for a list of your own: `ticket.json` with `"repo"` (the absolute path of a git
+  repository), `"check"` (a command, split the POSIX way and run without a shell, as `compare.py --check`) and
+  optionally `"branch"`, next to `prompt.md`. It cannot hold any part of the files-based layout.
+
+A check prints a line that starts with `FAIL:` and exits 1 when a requirement is not met, so a check that
+crashed is told apart from a trap that worked. The ticket text must state the requirement the check tests,
+because nobody can answer a question; see `## Compare with a single agent`.
+
+`--selftest` proves, for every shipped ticket, that the check fails on the starting files, fails with a `FAIL:`
+line on the obvious solution and passes on the reference solution. It runs on the shipped tickets only: a
+ticket of your own, and the repository-based form, have no such proof, and nothing proves that a check is
+fair to a solution that is not the reference one.
+
 ## Review with an OpenAI model
 
 `hooks/codex_review.py` asks an OpenAI model, through your own Codex CLI login, for a second opinion on the
@@ -509,7 +625,10 @@ sh /path/to/bossa/hooks/py.sh codex_review.py --repo ../myapp --base main --mode
 The flags, all optional:
 
 - `--base REF`: the base to review against; `origin/HEAD` as git resolves it by default. The diff is
-  `REF...HEAD`, taken from their merge base.
+  `REF...HEAD`, taken from their merge base. The script resolves the base and `HEAD` to commit hashes once
+  and diffs those. It runs the diff with
+  `--ignore-submodules=none`: a test showed that `diff.ignoreSubmodules=all`, or `ignore = all` in a committed
+  `.gitmodules`, gave an empty diff otherwise.
 - `--model SLUG`: the Codex model; the CLI's own default when left out.
 - `--repo PATH`: the repository root, `.` (the current directory) by default. The command never passes it.
 - `--timeout SECONDS`: 1 to 7200, 900 by default. The command passes 540.
@@ -536,9 +655,10 @@ Exit codes:
   the clone, so the script cannot name a default (pass `--base`); a flag that is not accepted, a `--timeout`
   out of range or a `--base` or `--model` value outside the allowed characters (letters, digits and `._/-`,
   with `:` also allowed in a model; a base may not contain `..`); `codex` or `git` not found on an absolute
-  PATH entry; `--repo` not a repository root; a base that is not a commit; a graft file in the repository; a
-  temporary directory inside the repository; an empty diff; a diff over 256,000 bytes or not valid UTF-8; or
-  endpoint settings the run would not pass on (see Limits).
+  PATH entry, or found only through the current directory; `--repo` not a repository root; a base that is not
+  a commit; a graft file in the repository; a temporary directory inside the repository; an empty diff; a diff
+  over 256,000 bytes or not valid UTF-8; a Codex config file that exists and cannot be read or, on Python 3.11
+  and later, cannot be parsed; or endpoint settings the run would not pass on (see Limits).
 
 How `/bossa:codex-review` works:
 
@@ -682,6 +802,7 @@ in by hand (`codex/README.md`, with the hook trust step). Every host file is gen
 | Spawn labels | full | no | no |
 | Ship mode | full | no | no |
 | Compare script | full | no | no |
+| Eval set | full | no | no |
 
 ## Tested
 
@@ -850,6 +971,31 @@ their sources after the two rule edits. Neither rule change was exercised in a l
 session named a check under the changed candidate rule, and none sent the note after a decision. Both are
 prompt rules, kept by the model. The deny-rule probe is described under `## The guard`.
 
+0.14.0 adds `hooks/evalset.py` and five tickets under `evals/tickets/`, changes `hooks/codex_review.py` after
+an outside review, and changes the environment `hooks/compare.py` passes to its children. On Linux with Python
+3.12 only, the nine selftests pass: check_hosts 104, architect_guard 142, statusline 61, ship_mode 13,
+worker_style 11, stats 149, compare 134, codex_review 298 and evalset 168. The `verify` skill of this
+repository lists eight of them, without `evalset.py`; CI runs all nine, since it runs every `hooks/*.py
+--selftest`. None of these ran on Windows, macOS or a Python older than 3.11.
+
+- One live run of the set, the only one: `split-bill`, both arms, `--model haiku`, `--max-budget-usd 0.50`,
+  default permissions, Claude Code on Linux; it took 136 seconds and exited 0. The base check failed in both
+  arms before the agent ran, as it should. Single agent: check passed, $0.0577, 40 seconds, 3 permission
+  denials, no workers. bossa: check passed, $0.4765, 96 seconds, 7 permission denials, 4 workers (`git-ops`
+  twice, `implementer`, `code-reviewer`), of which $0.0103 was on Haiku and $0.4662 on Sonnet; that is 8.26
+  times the single agent. Total $0.5342. The denied commands were the test runs and the commit, and neither
+  arm committed. Both agents solved it, so the ticket did not separate the arms in this run.
+  A search of each session's final output for the paths of the hidden check and of the solutions found
+  nothing. It is one sample.
+- A reviewer who was told that the tickets hold traps solved the other four tickets at the first attempt from
+  the prompt and the starting files alone. The `rate-cache` check gave no wrong result in 192 runs each way on
+  a loaded machine.
+- `hooks/codex_review.py`: each change in `## Review with an OpenAI model` has a selftest case; the refusal of
+  a program found through the current directory was proven with a replaced lookup, not on Windows.
+- `hooks/compare.py`: a selftest case starts the run with `GIT_DIR` and `GIT_WORK_TREE` set to another
+  repository and with `GIT_AUTHOR_NAME` set, and sees that repository unchanged, the clone's commit in the
+  clone, and `GIT_AUTHOR_NAME` still reaching the agent session and the check.
+
 ## Pairing with caveman and ponytail
 
 bossa ships its own worker report hook (workers only): it tells each worker who reads its report and to use
@@ -969,8 +1115,10 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
 - `hooks/compare.py` has no timeout. A CLI call or a check that never ends holds the script until you
   interrupt it, and an interrupted arm leaves no cost record.
 - The check runs on whatever the agents left in the clone, with your full rights and your environment, which
-  the script does not strip, and outside any permission mode. Name a check you would run yourself after an
-  agent edited that repository.
+  the script strips only of the repository-local git variables, and outside any permission mode. Name a check
+  you would run yourself after an agent edited that repository.
+- `GIT_CONFIG` and `GIT_CONFIG_COUNT` are among the dropped variables, so configuration you inject through
+  them no longer reaches the agent session or the check.
 - The script runs no git command in a clone after the agent, because git reads the clone's own config on
   every call and that config is the agent's to write. The one thing it runs there is the check. A check that
   itself calls git in the clone runs under that config too.
@@ -978,8 +1126,9 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
 - The raw result files can hold whatever the agents printed, secrets included.
 - An agent that is allowed to write outside its clone can tamper with `<arm>.json`, and with the figures the
   table builds from it.
-- One compare run per arm is one sample. `/bossa:stats` and the compare script state no saving figure, and
-  bossa has no set of tickets to run the script on.
+- One compare run per arm is one sample. `/bossa:stats` and the compare script state no saving figure.
+  `hooks/evalset.py` replays five tickets through the script; they are no statistics either, see the eval set
+  bullets below.
 - The check program's lookup through `shutil.which` has a mocked selftest case; a real `.cmd` on Windows is
   not covered by the selftest.
 - `/bossa:compare` passes its arguments to the shell through the model, which is told to pass them character
@@ -992,6 +1141,24 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   command after some time was not tested, and neither was whether a background run survives the end of the
   session that started it.
 - `/bossa:compare` is Claude Code only; Copilot and Codex do not have it.
+- The eval set may not separate the arms. In the one live run both agents solved `split-bill`,
+  and a reviewer who was told the tickets hold traps solved the other four tickets at the first
+  attempt from the prompt and the starting files alone (see `## Tested`). Whether the set separates the arms on
+  any other model is not observed. Not run: the whole set, a run with allow rules, a run on Fable, anything on
+  Windows or macOS.
+- Five tickets and one run per arm and ticket are not statistics, and `hooks/evalset.py` states no saving.
+- The hidden check is hidden only by where it sits: in the plugin's own tree, while the agent under test
+  runs with your rights, in a public repository, so the tickets can end up in a model's
+  training data.
+- A tickets directory you got from someone else runs its `check.py`, or the check command of its
+  `ticket.json`, with your rights before any agent starts. That is the same trust as `compare.py --check`.
+- The cap bounds the cost, not the `--model` flag: the architect chooses the workers' models. On Haiku as the
+  main model the bossa arm of the one live run used $0.4765 of a $0.50 cap. Whether the cap also bounds
+  workers that run in the background was not tested; the same holds for `compare.py`.
+- `rate-cache` does not test that a cached rate expires. Two selftest cases of `hooks/evalset.py` create file
+  names that Windows rejects; they were not run on Windows.
+- `hooks/evalset.py` has no timeout and runs the tickets one after another.
+- Whether Claude Code splits one typed allow rule that holds a comma into several rules was not tested.
 - `/bossa:codex-review` and `hooks/codex_review.py` send the diff as it is: there is no scan for secrets. Up
   to 256,000 bytes of it go to OpenAI, so read the diff before you start the review. A diff that is not valid
   UTF-8 is refused and a larger one is refused, not cut, so a ticket whose diff holds bytes that are not
@@ -1013,11 +1180,22 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   behind. The script ends the whole process group of Codex on POSIX when it ends, on a timeout and on an
   interrupt.
 - Your Codex config file is ignored (`--ignore-user-config`), so MCP servers, a default model, and a proxy or
-  CA set only there do not apply. The login still comes from `CODEX_HOME`. A config line that sets a model
+  CA set only there do not apply. The login still comes from `CODEX_HOME`. A config that sets a model
   provider, a forced login method, a forced ChatGPT workspace id or a `base_url` makes the script refuse, because ignoring it would send the
-  diff to the default OpenAI endpoint; the check is a line match, not a TOML parse, so it can refuse a file
-  that does not set one. The same refusal applies when `OPENAI_BASE_URL` or one of the login URL overrides is
-  set.
+  diff to the default OpenAI endpoint. The script refuses when `$CODEX_HOME/config.toml` exists and cannot be
+  read, or, on Python 3.11 and later, cannot be parsed (a parse error names the line and column); a missing
+  file passes. On Python 3.11 and later it parses the file and finds a provider key at any depth, quoted or not, and it still runs a line
+  match on every line, so either can refuse and a file that does not set one can be refused. Before Python
+  3.11 only the line match runs, and a quoted key whose name holds a TOML escape sequence passes it, as a
+  selftest case shows with the parser switched off; Python older than 3.11 itself was not run. A configuration
+  that Codex accepts and Python's TOML 1.0 parser rejects is refused until you edit it. The same refusal
+  applies when `OPENAI_BASE_URL` or one of the login URL overrides is set.
+- Whether `--ignore-user-config` also drops other Codex configuration layers, which could name a provider the
+  check does not see, was not verified.
+- The script refuses a `git` or `codex` found through the current directory, which Windows searches first even
+  with a filtered PATH. That was proven with a replaced lookup, not run on Windows. A program found through an
+  absolute PATH entry that lies inside the reviewed repository is still accepted.
+- The size cap on the diff is checked after the diff is on disk, bounded by git's 30 second limit.
 - The environment passed to Codex is an allowlist: `OPENAI_ORGANIZATION` and `OPENAI_PROJECT` are dropped, as
   is any variable whose name holds KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL or AUTH.
 - A partial clone is not refused. `--repo` is not limited when you run the script by hand: it can name any

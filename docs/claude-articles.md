@@ -116,14 +116,16 @@ Shipped in 0.9.0:
 - CODEOWNERS and Copilot's rule files (`.github/copilot-instructions.md`, `.github/agents/`, `.github/instructions/`) join the list of what judges the work; `.github/` as a whole does not. A follow-up asks before it pushes to a pull request with auto-merge on or unreadable, and the README names the base-branch trust risk (article 4).
 - A prompt audit of the agent files against article 1, done by a reviewer: 25 findings, four applied (worker stop wording, a route to report problems outside the change, the hard-implementer edge-case wording, the security-reviewer `blocked` verdict).
 
-Measure first. The articles argue against the current design here, and bossa has no eval set:
+Measure first. The articles argue against the current design here, and bossa's eval set is small:
 
 - Mandatory delegation (article 1).
 - Review after every task instead of one check of the finished ticket (article 1).
 - Fixed worker roles instead of one agent with skills (article 1).
 - A second reviewer in the Critique workflow (article 3: tune the one reviewer instead).
 
-Since 0.10.0, `hooks/compare.py` runs one ticket both ways, as a single agent and with the architect, and prints the two costs side by side. A set of tickets to run it on, an eval set, is still missing, so one run is one sample and settles none of the four items above.
+Since 0.10.0, `hooks/compare.py` runs one ticket both ways, as a single agent and with the architect, and prints the two costs side by side. Since 0.14.0, `hooks/evalset.py` replays five tickets with traps through it. Its main limit is that it may not separate the arms: in the one live run both arms solved the first ticket, and a reviewer solved the other four at the first attempt, so one run per arm still settles none of the four items above.
+
+One count was made for a rule that was then not adopted, a stop to rethink before a fourth worker round. Of 160 commits in two repositories, bossa and another repository, that carry a `Bossa-Verified` trailer, the rounds are 1: 35, 2: 85, 3: 31, 4: 4 and 5 or more: 5. The rule would have fired on 9 tasks and could have removed at most 19 of 344 worker rounds. The count is what the architect wrote into the trailers, not verified.
 
 Not adopted, by choice:
 
