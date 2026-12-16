@@ -45,6 +45,13 @@ UNKNOWN = "?"
 SNIPPET_LENGTH = 200
 GIT_IDENTITY = ["-c", "user.name=selftest", "-c", "user.email=selftest@example.com",
                 "-c", "commit.gpgsign=false"]
+# From `git rev-parse --local-env-vars` (git 2.43): variables that point git at one repository.
+GIT_LOCAL_ENV = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+    "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+)
 
 
 class ArmFailure(Exception):
@@ -56,10 +63,18 @@ def progress(arm: str, step: str) -> None:
     print("compare: %s: %s" % (arm, step), file=sys.stderr)
 
 
+def child_environment(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Return this process's environment without repository-local git variables, plus extra."""
+    kept = {name: value for name, value in os.environ.items() if name not in GIT_LOCAL_ENV}
+    kept.update(extra or {})
+    return kept
+
+
 def git(cwd: Path, *args: str) -> Tuple[Optional[int], str, str]:
     """Run git in cwd for the script's own use; return (exit code or None, stdout, stderr)."""
     try:
-        done = subprocess.run(["git"] + list(args), cwd=str(cwd), input=b"", capture_output=True)
+        done = subprocess.run(["git"] + list(args), cwd=str(cwd), input=b"", capture_output=True,
+                              env=child_environment())
     except OSError as error:
         return None, "", "cannot run git: %s" % error
     return (
@@ -71,10 +86,11 @@ def git(cwd: Path, *args: str) -> Tuple[Optional[int], str, str]:
 
 def run_to_files(
     argv: Sequence[str], cwd: Path, stdout_path: Path, stderr_path: Optional[Path] = None,
-    stdin_text: str = "", env: Optional[Dict[str, str]] = None,
+    stdin_text: str = "", extra_env: Optional[Dict[str, str]] = None,
 ) -> Optional[int]:
     """Run argv with output sent to new files; return its exit code, None if it cannot start.
 
+    The child gets child_environment(extra_env).
     Files are created exclusively and the child gets no pipe to hold open. stderr goes to the
     same file as stdout when stderr_path is None. Raises ArmFailure when a file cannot be created.
     """
@@ -85,7 +101,7 @@ def run_to_files(
             try:
                 return subprocess.run(
                     list(argv), cwd=str(cwd), input=stdin_text.encode("utf-8"), stdout=out,
-                    stderr=err, env=env,
+                    stderr=err, env=child_environment(extra_env),
                 ).returncode
             except OSError as error:
                 out.write(("cannot run %s: %s\n" % (argv[0], error)).encode("utf-8"))
@@ -197,7 +213,7 @@ def run_agent(
     progress(arm, "running claude")
     started = time.monotonic()
     run_to_files(argv, clone, workdir / (arm + ".json"), workdir / (arm + ".err"),
-                 prompt + "\n\n" + UNATTENDED, dict(os.environ, BOSSA_SHIP="ask"))
+                 prompt + "\n\n" + UNATTENDED, {"BOSSA_SHIP": "ask"})
     record["seconds"] = time.monotonic() - started
     out = (workdir / (arm + ".json")).read_bytes().decode("utf-8", errors="replace")
     try:
@@ -462,7 +478,8 @@ if mode == "garbage" and bossa:
 if mode == "slow":
     time.sleep(1.1)
 with open("made.txt", "w") as handle:
-    json.dump({"prompt": prompt, "ship": os.environ.get("BOSSA_SHIP")}, handle)
+    json.dump({"prompt": prompt, "ship": os.environ.get("BOSSA_SHIP"),
+               "name": os.environ.get("GIT_AUTHOR_NAME"), "dir": os.environ.get("GIT_DIR")}, handle)
 if bossa:
     flags = ["-c", "user.name=stub", "-c", "user.email=stub@example.com",
              "-c", "commit.gpgsign=false"]
@@ -509,6 +526,11 @@ FILTER_PROBE = (
     "import sys\nopen(%r, 'w').close()\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n"
 )
 CHECK_MADE = [sys.executable, "-c", "import os, sys; sys.exit(not os.path.exists('made.txt'))"]
+CHECK_ENV = [sys.executable, "-c", (
+    "import json, os, sys\n"
+    "names = ('GIT_AUTHOR_NAME', 'GIT_DIR')\n"
+    "json.dump({n: os.environ.get(n) for n in names}, open('check-env.json', 'w'))\n"
+    "sys.exit(not os.path.exists('made.txt'))")]
 CHECK_PASS = [sys.executable, "-c", "pass"]
 CHECK_EXIT_THREE = [sys.executable, "-c", "import sys; sys.exit(3)"]
 CHECK_MISSING = ["bossa-compare-no-such-program"]
@@ -707,6 +729,45 @@ def _verdict_checks(root: Path, check: Checker) -> None:
     check("a git status would have run the planted filter", marker.exists(), True)
 
 
+def _read_json(path: Path) -> Dict[str, object]:
+    """Return the JSON object in path; {} when the file is missing, so the case reports FAIL."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _environment_checks(root: Path, check: Checker) -> None:
+    from unittest import mock
+    decoy = root / "decoy"
+    decoy.mkdir()
+    git(decoy, "init", "-q")
+    (decoy / "keep.txt").write_text("keep\n", encoding="utf-8")
+    git(decoy, "add", "keep.txt")
+    git(decoy, *GIT_IDENTITY, "commit", "-qm", "decoy")
+    before = [git(decoy, *args)[1] for args in (("for-each-ref",), ("rev-parse", "HEAD"))]
+    caller = {"GIT_DIR": str(decoy / ".git"), "GIT_WORK_TREE": str(decoy),
+              "GIT_AUTHOR_NAME": "kept-name"}
+    with mock.patch.dict(os.environ, caller):
+        code, _, _, workdir = _scenario(root, "caller-env", CHECK_ENV)
+        helper = git(root / "source", "rev-parse", "--git-dir")[1].strip()
+    records = _arm_records(workdir)
+    check("caller git env: run still succeeds", (code, [
+        (records[arm]["base_check"], records[arm]["check"]) for arm in ARMS]),
+        (EXIT_OK, [("fail(1)", "pass")] * 2))
+    check("caller git env: clone commit lands in the clone",
+          git(workdir / "bossa", "rev-list", "--count", "HEAD")[1].strip(), "2")
+    check("caller git env: git helper stays in its repository", helper, ".git")
+    after = [git(decoy, *args)[1] for args in (("for-each-ref",), ("rev-parse", "HEAD"))]
+    check("caller git env: other repository refs and HEAD unchanged", after, before)
+    for arm in ARMS:
+        sent, seen = (_read_json(workdir / arm / name) for name in ("made.txt", "check-env.json"))
+        check("%s agent loses GIT_DIR, keeps GIT_AUTHOR_NAME" % arm,
+              (sent.get("dir"), sent.get("name")), (None, "kept-name"))
+        check("%s check loses GIT_DIR, keeps GIT_AUTHOR_NAME" % arm,
+              (seen.get("GIT_DIR"), seen.get("GIT_AUTHOR_NAME")), (None, "kept-name"))
+
+
 def _failure_checks(root: Path, check: Checker) -> None:
     code, _, err, workdir = _scenario(root, "plant-err", CHECK_MADE, arm="single",
                                       plant="single.err")
@@ -854,6 +915,7 @@ def selftest() -> int:
         _run_checks(root, check)
         _verdict_checks(root, check)
         _failure_checks(root, check)
+        _environment_checks(root, check)
         _check_function_checks(root, check)
         _refusal_checks(root, check)
     if failures:
