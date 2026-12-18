@@ -23,6 +23,11 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+try:
+    import tomllib
+except ImportError:  # Python before 3.11: only the line match checks the Codex config.
+    tomllib = None  # type: ignore[assignment]
+
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2
@@ -68,7 +73,9 @@ SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH")
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
 GIT_PREFIX = ["--no-pager", "--no-replace-objects", "-c", "core.commitGraph=false",
               "-c", "core.fsmonitor=false", "-c", "color.ui=never"]
-DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--no-color", "--text", "--submodule=short"]
+# --ignore-submodules=none: diff.ignoreSubmodules or a committed .gitmodules could hide a gitlink.
+DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--no-color", "--text", "--submodule=short",
+                "--ignore-submodules=none"]
 # Project docs off and no parent traversal: no AGENTS.md or .codex outside CODEX_HOME applies.
 # shell_tool gates every command tool; view_image reads files; the others reach data or agents.
 # apply_patch stays: the model catalog gates it and no setting removes it (documented limit).
@@ -86,10 +93,14 @@ CODEX_OPTIONS = [
 ]
 CODEX_CONFIG_NAME = "config.toml"
 # Keys that route or pin the login; --ignore-user-config would drop them, so refuse instead.
-# A line match, not a TOML parse: a false hit refuses, which is the safe direction.
-PROVIDER_KEY_PATTERN = re.compile(
-    r"""(?:^|[\s.\["'])(model_providers?|forced_login_method|forced_chatgpt_workspace_id|"""
-    r"""[A-Za-z0-9_]*base_url)["']?\s*[=\].]""")
+# A line match and, where tomllib exists, the parsed keys: either refuses; a false hit is safe.
+PROVIDER_KEY_NAMES = (r"model_providers?|forced_login_method|forced_chatgpt_workspace_id|"
+                      r"[A-Za-z0-9_]*base_url")
+PROVIDER_KEY_PATTERN = re.compile(r"""(?:^|[\s.\["'])(%s)["']?\s*[=\].]""" % PROVIDER_KEY_NAMES)
+PROVIDER_KEY_NAME = re.compile(PROVIDER_KEY_NAMES)
+TOML_POSITION_PATTERN = re.compile(r"\((at line \d+, column \d+)\)$")
+PROVIDER_DROPPED = ("; this run ignores that file, so the diff would go to the default OpenAI "
+                    "endpoint instead of your configured provider or login")
 INSTRUCTIONS = """\
 You are an independent code reviewer. Review only the diff between the two boundary lines below:
 {begin}
@@ -129,9 +140,15 @@ def absolute_path_entries(path: str) -> str:
 
 
 def resolve(command: str) -> Optional[str]:
-    """Return the absolute path of command on the absolute PATH entries, or None."""
-    found = shutil.which(command, path=absolute_path_entries(os.environ.get("PATH", "")))
-    return os.path.abspath(found) if found else None
+    """Return the absolute path of command in one of the absolute PATH entries, or None."""
+    entries = absolute_path_entries(os.environ.get("PATH", ""))
+    found = shutil.which(command, path=entries)
+    # On Windows which() tries the current directory first even with path=; such a hit is refused.
+    searched = {os.path.normcase(os.path.normpath(entry)) for entry in entries.split(os.pathsep)}
+    if not found or not os.path.isabs(found) or \
+            os.path.normcase(os.path.dirname(os.path.normpath(found))) not in searched:
+        return None
+    return os.path.abspath(found)
 
 
 def child_environment(parent: Dict[str, str]) -> Dict[str, str]:
@@ -243,7 +260,10 @@ def git_query(git: str, repo: str, *args: str) -> Tuple[Optional[str], str]:
 
 
 def resolve_revisions(args: argparse.Namespace) -> None:
-    """Fill args.base when absent and args.head; raise Refused when either is unusable."""
+    """Fill args.base when absent, args.head and both full hashes; raise Refused when unusable.
+
+    The diff uses args.base_commit and args.head_commit, so no name is resolved after the checks.
+    """
     if args.base is None:
         base, why = git_query(args.git, args.repo, "symbolic-ref", "--short", DEFAULT_BASE_REF)
         if not base:
@@ -257,19 +277,36 @@ def resolve_revisions(args: argparse.Namespace) -> None:
                          args.base + "^{commit}")
     if not found:
         raise Refused("--base does not name a commit in %s: %s" % (args.repo, args.base))
+    args.base_commit = found
     grafts, _ = git_query(args.git, args.repo, "rev-parse", "--git-path", "info/grafts")
     if grafts and os.path.exists(os.path.join(args.repo, grafts)):
         raise Refused("%s holds a graft file, which can change the diff and which git honours "
                       "even with --no-replace-objects: %s" % (args.repo, grafts))
-    head, why = git_query(args.git, args.repo, "rev-parse", "--verify", "--quiet", "--short",
+    head, why = git_query(args.git, args.repo, "rev-parse", "--verify", "--quiet",
                           "HEAD^{commit}")
-    if not head:
-        raise Refused("HEAD does not name a commit in %s %s" % (args.repo, why))
-    args.head = head
+    short = git_query(args.git, args.repo, "rev-parse", "--short", head)[0] if head else None
+    if not short:
+        raise Refused(("HEAD does not name a commit in %s %s" % (args.repo, why)).rstrip())
+    args.head_commit, args.head = head, short
+
+
+def provider_key(parsed: Dict[str, object]) -> Optional[str]:
+    """Return the first provider key among the keys of parsed TOML at any depth, or None."""
+    pending: List[object] = [parsed]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if PROVIDER_KEY_NAME.fullmatch(key):
+                    return key
+                pending.append(item)
+    return None
 
 
 def provider_problem(environ: Dict[str, str]) -> Optional[str]:
-    """Return why the user's endpoint settings must not be dropped, or None; unreadable is None."""
+    """Return why the user's endpoint settings must not be dropped, or None; missing is None."""
     for name in ENDPOINT_ENV_NAMES:
         if environ.get(name):
             return ("%s is set; this run does not pass it to codex, so codex would use the default "
@@ -277,17 +314,28 @@ def provider_problem(environ: Dict[str, str]) -> Optional[str]:
     home = environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
     path = os.path.join(home, CODEX_CONFIG_NAME)
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
-    except OSError:
+        # utf-8-sig drops a leading byte order mark, which would hide a key on line 1.
+        with open(path, encoding="utf-8-sig", errors="replace") as handle:
+            text = handle.read()
+    except FileNotFoundError:
         return None
-    for number, line in enumerate(lines, 1):
+    except OSError as error:
+        return ("cannot read %s (%s), so this run cannot see whether it sets a provider or login"
+                % (path, error.strerror or type(error).__name__))
+    for number, line in enumerate(text.splitlines(), 1):
         found = PROVIDER_KEY_PATTERN.search(line.split("#", 1)[0])
         if found:
-            return ("%s line %d sets %s; this run ignores that file, so the diff would go to the "
-                    "default OpenAI endpoint instead of your configured provider or login"
-                    % (path, number, found.group(1)))
-    return None
+            return "%s line %d sets %s%s" % (path, number, found.group(1), PROVIDER_DROPPED)
+    if tomllib is None:
+        return None
+    try:
+        key = provider_key(tomllib.loads(text))
+    except (tomllib.TOMLDecodeError, RecursionError) as error:
+        # Only the position: the parser's own text can echo characters from the file.
+        position = TOML_POSITION_PATTERN.search(str(error))
+        return ("%s is not valid TOML%s, so this run cannot see whether it sets a provider or login"
+                % (path, " (%s)" % position.group(1) if position else ""))
+    return "%s sets %s%s" % (path, key, PROVIDER_DROPPED) if key else None
 
 
 def refusal(args: argparse.Namespace) -> Optional[str]:
@@ -474,7 +522,8 @@ def read_diff(args: argparse.Namespace, workdir: Path) -> str:
     It is never shortened, and bytes that are not UTF-8 are refused, never replaced.
     """
     path = workdir / DIFF_NAME
-    argv = git_argv(args.git, args.repo, "diff", *DIFF_OPTIONS, "%s...HEAD" % args.base, "--")
+    argv = git_argv(args.git, args.repo, "diff", *DIFF_OPTIONS,
+                    "%s...%s" % (args.base_commit, args.head_commit), "--")
     # shortcut: git writes the whole diff to disk before the cap is checked; a stream cap would
     # be needed only for diffs of several GB.
     with open(str(path), "xb") as handle:
@@ -487,10 +536,10 @@ def read_diff(args: argparse.Namespace, workdir: Path) -> str:
         raise Refused("cannot read the diff: %s" % (why or "git exited %d" % code))
     size = path.stat().st_size
     if size == 0:
-        raise Refused("the diff %s...HEAD is empty; nothing to review" % args.base)
+        raise Refused("the diff %s...%s is empty; nothing to review" % (args.base, args.head))
     if size > MAX_DIFF_BYTES:
-        raise Refused("the diff %s...HEAD is %d bytes, over the cap of %d; nothing was sent"
-                      % (args.base, size, MAX_DIFF_BYTES))
+        raise Refused("the diff %s...%s is %d bytes, over the cap of %d; nothing was sent"
+                      % (args.base, args.head, size, MAX_DIFF_BYTES))
     diff = path.read_bytes()
     try:
         return diff.decode("utf-8")
@@ -661,6 +710,13 @@ PROVIDER_LINES = ['model_provider = "corp"', "[model_providers.corp]", 'openai_b
 UNRELATED_CONFIG = ('# model_provider = "corp" is commented out\nmodel = "gpt"\n'
                     'approval_policy = "never"\n[features]\nhooks = false\n[profiles.p]\n'
                     'model = "m"\n[projects."/home/u/model_providers"]\ntrust_level = "trusted"\n')
+# TOML reads this key as model_provider; the line match does not see it.
+ESCAPED_PROVIDER_KEY = '"model\\u005fprovider" = "corp"\n[features]\nhooks = false\n'
+# The parser's message here would echo the table name; the refusal must not.
+INVALID_TOML = '[corp_table]\n[corp_table]\n'
+BYTE_ORDER_MARK = "\ufeff"
+NESTED_TOML = "a = " + "[" * 5000 + "]" * 5000 + "\n"
+GITMODULES_IGNORE_ALL = b'[submodule "mod"]\n\tpath = mod\n\turl = ./mod\n\tignore = all\n'
 ESCAPE_NAME = "odd\x1b[2Jrepo"
 ALIVE_WAIT_SECONDS = 5.0
 SCRIPT_WAIT_SECONDS = 30
@@ -673,7 +729,9 @@ Checker = Callable[[str, object, object], None]
 
 
 def _git(cwd: Path, *args: str) -> str:
+    # The caller's GIT_DIR and the like must not send a fixture commit to the caller's repo.
     done = subprocess.run(["git"] + GIT_IDENTITY + list(args), cwd=str(cwd),
+                          env=git_environment(dict(os.environ)),
                           stdin=subprocess.DEVNULL, capture_output=True, check=True)
     return done.stdout.decode("utf-8").strip()
 
@@ -699,6 +757,22 @@ def _branch_repo(path: Path) -> Tuple[Path, str]:
     repo = _new_repo(path)
     _git(repo, "checkout", "-q", "-b", "feature")
     return repo, _commit(repo, {"real.txt": FEATURE_TEXT.encode("utf-8")}, "real change")
+
+
+def _gitlink_repo(path: Path, ignore_by_gitmodules: bool) -> Tuple[Path, str]:
+    """A repo whose last commit moves ignored gitlink mod to its parent; return (repo, parent)."""
+    repo = _new_repo(path)
+    first = _git(repo, "rev-parse", "HEAD")
+    if ignore_by_gitmodules:
+        _commit(repo, {".gitmodules": GITMODULES_IGNORE_ALL}, "gitmodules")
+    else:
+        _git(repo, "config", "diff.ignoreSubmodules", "all")
+    _git(repo, "update-index", "--add", "--cacheinfo", "160000,%s,mod" % first)
+    _git(repo, "commit", "-qm", "link")
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-index", "--cacheinfo", "160000,%s,mod" % base)
+    _git(repo, "commit", "-qm", "move link")
+    return repo, base
 
 
 def _alive(pid: int) -> bool:
@@ -828,7 +902,9 @@ class _Bench:
         for name in ENDPOINT_ENV_NAMES:
             env.pop(name, None)
         env.update(extra)
-        env["PATH"] = (str(self.bin) + os.pathsep if path_first else "") + env.get("PATH", "")
+        # The caller's PATH is left out: a stub that cannot run must not fall through to codex.
+        env["PATH"] = os.pathsep.join([str(self.bin), str(self.git_only)]) if path_first \
+            else env.get("PATH", "")
         return env
 
     def record(self) -> Optional[dict]:
@@ -929,6 +1005,22 @@ def _refusal_checks(bench: _Bench, check: Checker) -> None:
                                               encoding="utf-8")
         cases.append(("provider config %s" % line, ["--repo", repo, "--base", "main"],
                       bench.env(CODEX_HOME=str(home)), "line 3 sets "))
+    not_toml = "is not valid TOML%s, so this run"
+    parse_cases = (("an escaped key", ESCAPED_PROVIDER_KEY, "sets model_provider;"),
+                   ("invalid TOML", INVALID_TOML, not_toml % " (at line 2, column 12)"),
+                   ("nesting past the recursion limit", NESTED_TOML, not_toml % ""))
+    if tomllib is None:
+        print("codex_review: skipping TOML checks (needs Python 3.11+)")
+        parse_cases = ()
+    config_cases = (("a byte order mark before a provider key",
+                     BYTE_ORDER_MARK + PROVIDER_LINES[0] + "\n", "line 1 sets model_provider;"),
+                    ) + parse_cases
+    for name, text, want in config_cases:
+        home = bench.root / ("provider-%s" % name.replace(" ", "-"))
+        home.mkdir()
+        (home / CODEX_CONFIG_NAME).write_text(text, encoding="utf-8")
+        cases.append(("provider config with %s" % name, ["--repo", repo, "--base", "main"],
+                      bench.env(CODEX_HOME=str(home)), want))
     for name in ENDPOINT_ENV_NAMES:
         cases.append(("%s set" % name, ["--repo", repo, "--base", "main"],
                       bench.env(**{name: "http://example.invalid"}), name + " is set"))
@@ -976,8 +1068,7 @@ def _diff_checks(bench: _Bench, check: Checker) -> None:
           ("a/feature.txt" in prompt, "large.txt" in prompt), (True, False))
     for name in ("external", "command", "textconv", "fsmonitor"):
         check("planted %s program is not run" % name, bench.ran(name), False)
-    subprocess.run(["git", "status", "--short"], cwd=repo, capture_output=True,
-                   stdin=subprocess.DEVNULL)
+    _git(bench.repo, "status", "--short")
     check("a plain git status would have run the planted fsmonitor", bench.ran("fsmonitor"), True)
 
     lines = prompt.split("\n")
@@ -1033,6 +1124,16 @@ def _diff_checks(bench: _Bench, check: Checker) -> None:
               False)
 
 
+def _submodule_checks(bench: _Bench, check: Checker) -> None:
+    for name, by_gitmodules in (("diff.ignoreSubmodules=all", False),
+                                (".gitmodules ignore = all", True)):
+        repo, base = _gitlink_repo(bench.root / ("gitlink-%d" % by_gitmodules), by_gitmodules)
+        code, _, _ = bench.run(["--repo", str(repo), "--base", base])
+        prompt = (bench.record() or {}).get("prompt", "")
+        check("a moved gitlink is in the diff despite %s" % name,
+              (code, "+Subproject commit %s" % base in prompt), (EXIT_OK, True))
+
+
 def _output_checks(bench: _Bench, check: Checker) -> None:
     code, out, _ = bench.run(["--repo", str(bench.repo), "--base", "main"],
                              review=HOSTILE_REVIEW.encode("utf-8"))
@@ -1067,12 +1168,20 @@ def _output_checks(bench: _Bench, check: Checker) -> None:
     (home / CODEX_CONFIG_NAME).write_text(UNRELATED_CONFIG, encoding="utf-8")
     unreadable = bench.root / "unreadable-config"
     (unreadable / CODEX_CONFIG_NAME).mkdir(parents=True)
-    for name, path in (("unrelated", home), ("unreadable", unreadable),
-                       ("missing", bench.root / "absent-home")):
+    marked = bench.root / "byte-order-marked-config"
+    marked.mkdir()
+    (marked / CODEX_CONFIG_NAME).write_text(BYTE_ORDER_MARK + UNRELATED_CONFIG, encoding="utf-8")
+    for name, path in (("unrelated", home), ("missing", bench.root / "absent-home"),
+                       ("byte-order-marked", marked)):
         code, out, _ = bench.run(["--repo", str(bench.repo), "--base", "main"],
                                  env=bench.env(CODEX_HOME=str(path)))
         check("a %s Codex config is not refused" % name, (code, bench.record() is not None),
               (EXIT_OK, True))
+    code, out, err = bench.run(["--repo", str(bench.repo), "--base", "main"],
+                               env=bench.env(CODEX_HOME=str(unreadable)))
+    check("an unreadable Codex config is refused and named",
+          (code, out, bench.record(), "cannot read %s" % (unreadable / CODEX_CONFIG_NAME) in err),
+          (EXIT_REFUSED, b"", None, True))
     code, _, _ = bench.run(["--repo", str(bench.repo), "--base", "main"],
                            env=bench.env(**{name: "" for name in ENDPOINT_ENV_NAMES}))
     check("empty endpoint variables are not refused", (code, bench.record() is not None),
@@ -1200,6 +1309,16 @@ def _unit_checks(check: Checker) -> None:
     pairs = set(zip(argv, argv[1:]))
     check("every git call turns off replace refs and the commit-graph",
           ("--no-replace-objects" in argv, ("-c", "core.commitGraph=false") in pairs), (True, True))
+    searched = os.path.join(NEUTRAL_CWD, "bossa-searched-bin")
+    in_searched = os.path.join(searched, GIT_COMMAND)
+    with mock.patch.dict(os.environ, {"PATH": searched}):
+        for name, answer, want in (
+                ("the current directory", os.path.join(os.getcwd(), GIT_COMMAND), None),
+                ("a relative name", os.path.join(os.curdir, GIT_COMMAND), None),
+                ("a searched PATH entry", in_searched, in_searched)):
+            with mock.patch.object(shutil, "which", return_value=answer):
+                check("a program found in %s is %s" % (name, "kept" if want else "refused"),
+                      resolve(GIT_COMMAND), want)
     pairs = set(zip(CODEX_OPTIONS, CODEX_OPTIONS[1:]))
     for pair in (("--disable", "shell_tool"), ("--disable", "unified_exec"),
                  ("--disable", "image_generation"), ("-c", 'approval_policy="never"'),
@@ -1207,6 +1326,80 @@ def _unit_checks(check: Checker) -> None:
                  ("-c", "features.multi_agent_v2.disable_native_tools=true"),
                  ("--sandbox", "read-only")):
         check("codex options hold %s %s" % pair, pair in pairs, True)
+
+
+def _no_tomllib_checks(bench: _Bench, check: Checker) -> None:
+    from unittest import mock
+    home = bench.root / "no-tomllib"
+    home.mkdir()
+    path = home / CODEX_CONFIG_NAME
+    expected_line_hit = "%s line 1 sets model_provider%s" % (path, PROVIDER_DROPPED)
+    with mock.patch.object(sys.modules[__name__], "tomllib", None):
+        for name, text, want in (("an escaped key", ESCAPED_PROVIDER_KEY, None),
+                                 ("invalid TOML", INVALID_TOML, None),
+                                 ("a provider line", PROVIDER_LINES[0] + "\n", expected_line_hit)):
+            path.write_text(text, encoding="utf-8")
+            check("without tomllib only the line match judges %s" % name,
+                  provider_problem({"CODEX_HOME": str(home)}), want)
+
+
+def _isolation_checks(bench: _Bench, check: Checker) -> None:
+    from unittest import mock
+    caller = _new_repo(bench.root / "caller")
+    # A README unlike the fixture's, so a leaked fixture commit is not empty and moves a ref.
+    _commit(caller, {"README.md": b"caller\n"}, "caller")
+
+    def state() -> Tuple[str, str]:
+        return (_git(caller, "for-each-ref", "--format=%(refname) %(objectname)"),
+                _git(caller, "symbolic-ref", "HEAD"))
+
+    before = state()
+    fixture = bench.root / "fixture-under-git-dir"
+    with mock.patch.dict(os.environ, {"GIT_DIR": str(caller / ".git")}):
+        _branch_repo(fixture)
+        _git(fixture, "status", "--short")
+    check("fixture git calls leave the caller's GIT_DIR repo alone",
+          (state(), (fixture / ".git").is_dir()), (before, True))
+
+
+def _stub_path_checks(bench: _Bench, check: Checker) -> None:
+    from unittest import mock
+    caller_bin = bench.root / "caller-bin"
+    caller_bin.mkdir()
+    marker = caller_bin / CODEX_COMMAND
+    marker.write_text("#!%s\n%s" % (sys.executable, PROBE % str(bench.root / "caller-codex-ran")),
+                      encoding="utf-8")
+    marker.chmod(0o755)
+    stub = bench.bin / CODEX_COMMAND
+    stub.chmod(0o644)
+    try:
+        caller_path = str(caller_bin) + os.pathsep + os.environ.get("PATH", "")
+        with mock.patch.dict(os.environ, {"PATH": caller_path}):
+            code, _, _ = bench.run(["--repo", str(bench.repo), "--base", "main"])
+    finally:
+        stub.chmod(0o755)
+    check("a stub that cannot run does not fall through to a codex on the caller's PATH",
+          (code, bench.ran("caller-codex")), (EXIT_REFUSED, False))
+
+
+def _resolution_checks(bench: _Bench, check: Checker) -> None:
+    from unittest import mock
+    args = argparse.Namespace(repo=str(bench.repo), base="main", git=resolve(GIT_COMMAND))
+    resolve_revisions(args)
+    seen: List[List[str]] = []
+
+    def record_argv(argv: List[str], *rest: object, **options: object) -> Tuple[int, str]:
+        seen.append(argv)
+        return EXIT_OK, ""
+
+    with mock.patch.object(sys.modules[__name__], "run_bounded", record_argv):
+        with contextlib.suppress(Refused):
+            read_diff(args, Path(tempfile.mkdtemp(dir=str(bench.tmp))))
+    full_head = _git(bench.repo, "rev-parse", "HEAD")
+    check("the diff gets the hashes resolved once, the header's head is their abbreviation",
+          (seen[-1][-2] if seen else None, args.head),
+          ("%s...%s" % (_git(bench.repo, "rev-parse", "main"), full_head),
+           _git(bench.repo, "rev-parse", "--short", full_head)))
 
 
 def selftest() -> int:
@@ -1223,11 +1416,16 @@ def selftest() -> int:
         bench = _Bench(Path(tmp))
         _unit_checks(check)
         _refusal_checks(bench, check)
+        _isolation_checks(bench, check)
+        _no_tomllib_checks(bench, check)
+        _resolution_checks(bench, check)
         _diff_checks(bench, check)
+        _submodule_checks(bench, check)
         _output_checks(bench, check)
         _env_checks(bench, check)
         _failure_checks(bench, check)
         if os.name == "posix":
+            _stub_path_checks(bench, check)
             _process_checks(bench, check)
     if failures:
         print("\n".join(failures), file=sys.stderr)

@@ -6,7 +6,7 @@ description: Run bossa's own checks on a change to this repository. Use before c
 bossa has no test suite and no build. Each hook checks itself, and the host
 copies of the agents are checked against their sources.
 
-1. Run the eight selftests from the repository root. Each must exit 0 and print
+1. Run the nine selftests from the repository root. Each must exit 0 and print
    its pass line:
    - `sh hooks/py.sh check_hosts.py --selftest`
    - `sh hooks/py.sh architect_guard.py --selftest`
@@ -16,6 +16,7 @@ copies of the agents are checked against their sources.
    - `sh hooks/py.sh stats.py --selftest`
    - `sh hooks/py.sh compare.py --selftest`
    - `sh hooks/py.sh codex_review.py --selftest`
+   - `sh hooks/py.sh evalset.py --selftest`
 2. When a file under `agents/` changed: the `check_hosts.py` selftest is the
    check that `copilot/agents/`, `codex/agents/` and `codex/AGENTS.md` still
    match their sources. A failure there means the copies were not
