@@ -11,4 +11,4 @@ A Claude Code plugin: an architect agent that plans and delegates to worker agen
 - A change must not be able to edit what judges it.
 - An agent's "too hard" verdict is a claim to test: agents misjudge difficulty and tend to give up early.
 - A hard-to-undo decision stops for the user, with options and a recommendation.
-- A change to delegation, review frequency or worker roles needs a measurement first, and bossa has no eval set yet.
+- A change to delegation, review frequency or worker roles needs a measurement first. bossa's eval set (`hooks/evalset.py`, five tickets in `evals/tickets/`) is small and has not yet separated bossa from a single agent.
