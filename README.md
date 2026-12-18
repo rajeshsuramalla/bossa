@@ -120,6 +120,12 @@ when the worker strayed from the spec; otherwise the denial goes to you. An envi
 credentials, a missing tool, the wrong runtime) is not retried in a loop: the architect takes a route the
 spec allows that avoids it, once, or reports it as still open.
 
+In Claude Code the architect can also stop a worker it started that is still running, with `TaskStop`. It does
+so only when you ask, when the worker's task no longer stands (a duplicate spawn, a spec it has corrected, a ticket you
+cancelled) or when the tree or the worker's own messages show it acting outside its spec; never because it is
+slow, which goes to you. A stopped worker can leave half-done edits, so the architect reads `git status
+--short` before the next spawn, and its report names each worker it stopped and why.
+
 `implementer` and `hard-implementer` do not stop for size or difficulty alone, and `implementer` settles a
 gap inside the spec's scope by choosing and listing the choice under Deviations; it stops for a spec that
 contradicts the code or is ambiguous in a way that changes the result. A problem outside the change, such as
@@ -165,7 +171,7 @@ commit can write one.
 
 | Agent | Job | Fallback model |
 | --- | --- | --- |
-| `architect` | Main session. Plans, specs, decides. Read-only Bash. | fable |
+| `architect` | Main session. Plans, specs, decides. Read-only Bash. In Claude Code it can stop a worker it started. | fable |
 | `scout` | Finds code, traces call paths, runs tests and builds, reads logs, runs the ticket check and reads a pull request's state with read-only `gh`. | sonnet |
 | `implementer` | Routine specs: CRUD, wiring, tests, renames, simple fixes. | sonnet |
 | `hard-implementer` | Concurrency, caching, algorithms, contract changes, security-sensitive code. | opus |
@@ -972,12 +978,20 @@ session named a check under the changed candidate rule, and none sent the note a
 prompt rules, kept by the model. The deny-rule probe is described under `## The guard`.
 
 0.14.0 adds `hooks/evalset.py` and five tickets under `evals/tickets/`, changes `hooks/codex_review.py` after
-an outside review, and changes the environment `hooks/compare.py` passes to its children. On Linux with Python
-3.12 only, the nine selftests pass: check_hosts 104, architect_guard 142, statusline 61, ship_mode 13,
-worker_style 11, stats 149, compare 134, codex_review 298 and evalset 168. The `verify` skill of this
-repository lists eight of them, without `evalset.py`; CI runs all nine, since it runs every `hooks/*.py
+an outside review, and changes the environment `hooks/compare.py` passes to its children. It also adds the
+`TaskStop` tool and a rule to `agents/architect.md` for stopping a running worker (see `## How a ticket
+flows`). On Linux with Python 3.12 only, the nine selftests pass: check_hosts 104, architect_guard 142,
+statusline 61, ship_mode 13, worker_style 11, stats 149, compare 134, codex_review 298 and evalset 168;
+`check_hosts` confirms the host copies match their sources after the rule was added. The `verify` skill of
+this repository lists all nine, `evalset.py` included, and so does CI, since it runs every `hooks/*.py
 --selftest`. None of these ran on Windows, macOS or a Python older than 3.11.
 
+- One headless probe of the stop capability, the only one: an architect session loaded from this checkout, Claude
+  Code 2.1.352, on Haiku, $0.0058. Its start-up record listed `TaskStop` among its tools. The architect, told
+  in the prompt to stop the worker, started a `scout` in the background, passed the id the `Agent` call
+  returned to `TaskStop`, and the tool answered that the task was stopped (task type `local_agent`). The
+  session then showed the task as killed and a notice with status stopped, and the worker's pending shell call
+  returned that its task was stopped. The limits are under `## Limits`.
 - One live run of the set, the only one: `split-bill`, both arms, `--model haiku`, `--max-budget-usd 0.50`,
   default permissions, Claude Code on Linux; it took 136 seconds and exited 0. The base check failed in both
   arms before the agent ran, as it should. Single agent: check passed, $0.0577, 40 seconds, 3 permission
@@ -1041,6 +1055,15 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
   are prompt rules, and the guard leaves `git branch -d`, `git branch -D`, `git worktree remove` and `git push
   origin --delete` open to `git-ops`. The cleanup cannot tell a long-lived branch that was merged from a
   ticket branch, so protect such branches on the server.
+- Stopping a worker is a rule in the architect's prompt, kept by the model. The guard does not look at
+  `TaskStop`, and the tool takes any task id of the session, so "only a worker it started" is not enforced. A
+  stopped worker can leave half-done edits; whether one can be resumed was not tested, and neither was whether
+  a child process of the worker dies with it: the worker's shell command had been requested a fraction of a
+  second before the stop and may not have started.
+- Not observed: that the rule alone makes an architect stop a worker at the right moment, or hold back from
+  stopping a slow one, since the probe's prompt told it to stop the worker; a run in an interactive session;
+  how `/bossa:stats` counts a stopped worker. bossa grants no such tool on Copilot and Codex, and the rule
+  says "where the host offers a tool for it"; not run on either.
 - The architect's stop before a hard-to-undo change is a rule in its prompt, kept by the model. The guard
   covers git commands and the architect's own Bash and Agent calls; see `## The guard`, including the caveat
   on deny rules.
