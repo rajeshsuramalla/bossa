@@ -7,6 +7,11 @@
    and effort that BOSSA_LEVEL (standard, high, max; default high) allows on every Agent
    call. BOSSA_WORKER_MODELS replaces the level's model list. Effort is optional only
    while BOSSA_LEVEL is unset. CLAUDE_CODE_SUBAGENT_MODEL_FORCE skips the model rule.
+4. The architect, as the main session, may not use Edit, Write, MultiEdit or NotebookEdit.
+
+BOSSA_ARCHITECT=hands-on (the user's opt-in; delegate is the default) lifts rule 2 and the
+read-only Bash of rule 3 for the architect's main session, and lets it edit any file but a
+rule file. Rule 1 and the Agent rules still apply.
 
 An allowed architect Agent call gets its description prefixed with the worker's model and
 effort through updatedInput.
@@ -18,6 +23,7 @@ rule 1 applies, to every Bash call, and a block also prints the host's deny JSON
 """
 import json
 import os
+import posixpath
 import re
 import sys
 from typing import Dict, List, Optional, Tuple
@@ -56,8 +62,27 @@ FORCE_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL_FORCE"
 FORCE_OFF_VALUES = ("", "0", "false", "no", "off")
 LABEL_SEPARATOR = " \u00b7 "
 LABEL_FORMAT = "[%s]"
+ARCHITECT_MODE_ENV = "BOSSA_ARCHITECT"
+HANDS_ON = "hands-on"
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+EDIT_PATH_KEYS = ("file_path", "notebook_path")
+# Path parts that make a file one of the rules the work is judged by, at any depth.
+# Known ceiling: matched by name in any case, symlinks not followed; hands-on Bash can write anyway.
+RULE_PATH_PARTS = (
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".mcp.json",
+    "AGENTS.md",
+    "REVIEW.md",
+    "CODEOWNERS",
+    ".github/copilot-instructions.md",
+    ".claude",
+    ".github/agents",
+    ".github/instructions",
+)
 
 # Known ceiling: wrappers with options (env -i, sudo -u), bash -c and eval are not unwrapped.
+# Nor caught: time, exec, nice and xargs prefixes, { git ...; }, then git, -c core.hooksPath=.
 LINE_CONTINUATION = re.compile(r"\\\r?\n")
 BLANKS = re.compile(r"[ \t]+")
 QUOTED_OR_WORD = r"""(?:"[^"]*"|'[^']*'|\S+)"""
@@ -72,16 +97,23 @@ GIT_OPTION = (
     + r"|--(?:git-dir|work-tree|namespace) +" + QUOTED_OR_WORD
     + r"|--[a-z][a-z-]*(?:=(?:\"[^\"]*\"|'[^']*'|\S*))?)"
 )
-GIT = r"git(?: +" + GIT_OPTION + r")* +"
+GIT_OPTIONS = r"(?: +" + GIT_OPTION + r")* +"
+GIT = r"git" + GIT_OPTIONS
+# Also \git, /usr/bin/git, 'git' and "git": each runs git, and every caller meets this check.
+ANY_GIT = r"""(?:\\|[^\s;&|(`'"]*/)?(?:git|'git'|"git")""" + GIT_OPTIONS
+# One shell word, quotes kept whole, so a -n inside a quoted commit message is no flag.
+SHELL_WORD = r"""(?:[^\s"';&|)`]|"[^"]*"|'[^']*')+"""
 COMMAND_START = r"(?:^|[;&|(`] *)"
 SUBCOMMAND_END = r"(?=[\s;&|)`]|$)"
 DESTRUCTIVE = re.compile(
     COMMAND_START
-    + GIT
+    + ANY_GIT
     + r"(?:push(?: .*)? (?:--force[a-z-]*(?:=\S*)?|--mirror|-[a-z]*f[a-z]*|\+\S+)"
     + r"|reset(?: .*)? --hard"
     + r"|clean"
-    + r"|(?:commit|push)(?: .*)? --no-verify)"
+    + r"|(?:commit|push)(?: .*)? --no-verify"
+    # commit -n is --no-verify; flags before it in a cluster are the ones that take no value.
+    + r"|commit(?: +" + SHELL_WORD + r")*? +-[aeiopqsvz]*n\S*)"
     + SUBCOMMAND_END,
     re.MULTILINE,
 )
@@ -114,6 +146,14 @@ BLOCK_CHAINING = (
 BLOCK_ARCHITECT_BASH = (
     "architect Bash is limited to git status, diff, log, show, blame, ls, pwd. "
     "Use scout, a reviewer or git-ops."
+)
+BLOCK_ARCHITECT_EDIT = (
+    "the architect delegates edits to a worker. Only the user can turn on hands-on mode, "
+    "with BOSSA_ARCHITECT=hands-on in the environment."
+)
+BLOCK_RULE_FILE = (
+    "%s is a rule file: it judges the work, so hands-on mode never edits it. "
+    "Delegate it only when the user's own message calls for that change."
 )
 
 
@@ -159,6 +199,34 @@ def _worker_models(level: str) -> Tuple[str, ...]:
 def _model_forced() -> bool:
     """Tell whether Claude Code forces one model on every subagent, so the call cannot name one."""
     return os.environ.get(FORCE_MODEL_ENV, "").strip().lower() not in FORCE_OFF_VALUES
+
+
+def _hands_on() -> bool:
+    """Tell whether BOSSA_ARCHITECT, trimmed and in any case, is hands-on; anything else is off."""
+    return os.environ.get(ARCHITECT_MODE_ENV, "").strip().lower() == HANDS_ON
+
+
+def _is_rule_file(path: str) -> bool:
+    """Tell whether a path, absolute or relative, names a rule file or a file in a rule folder."""
+    # Lower-cased: on macOS and Windows claude.md and .Claude/ are the same files as the rules.
+    wrapped = "/%s/" % posixpath.normpath(path.replace("\\", "/")).lower()
+    return any("/%s/" % part.lower() in wrapped for part in RULE_PATH_PARTS)
+
+
+def _check_edit(tool_input: Dict) -> Optional[str]:
+    """Return the reason to block an architect edit, or None when hands-on mode allows it."""
+    if not _hands_on():
+        return BLOCK_ARCHITECT_EDIT
+    for key in EDIT_PATH_KEYS:
+        path = tool_input.get(key)
+        if path is None:
+            continue
+        # A path that is not a string is unreadable input: evaluate() fails open, as for Bash.
+        if not isinstance(path, str):
+            raise ValueError("%s is not a string" % key)
+        if _is_rule_file(path):
+            return BLOCK_RULE_FILE % path
+    return None
 
 
 def _deny_json(host: str, reason: str) -> str:
@@ -250,6 +318,8 @@ def check(event: Dict, host: str = HOST_CLAUDE) -> Optional[str]:
             return BLOCK_DESTRUCTIVE
         if host != HOST_CLAUDE:
             return None
+        if _hands_on() and _is_architect_session(event, host):
+            return None
         if _is_bossa_agent(agent_type) and agent_type not in GIT_OPS:
             if GIT_WRITE.search(git_view):
                 return BLOCK_GIT_WRITE
@@ -259,6 +329,8 @@ def check(event: Dict, host: str = HOST_CLAUDE) -> Optional[str]:
 
     if tool == "Agent":
         return _check_spawn(tool_input)
+    if tool in EDIT_TOOLS:
+        return _check_edit(tool_input)
     if tool == "Bash":
         if CHAINING.search(command):
             return BLOCK_CHAINING
@@ -322,6 +394,24 @@ def _selftest_cases() -> List[Tuple[str, str, int]]:
         ("push --mirror", bash("git push --mirror", ops), EXIT_BLOCK),
         ("reset flags before --hard", bash("git reset HEAD~1 --hard", ops), EXIT_BLOCK),
         ("commit message mentions -n", bash('git commit -m "fix -n flag"', ops), EXIT_ALLOW),
+        ("commit -n", bash("git commit -n -m x", ops), EXIT_BLOCK),
+        ("commit -n after the message", bash("git commit -m x -n", ops), EXIT_BLOCK),
+        ("commit -nm cluster", bash('git commit -nm "x"', ops), EXIT_BLOCK),
+        ("commit -anm cluster", bash("git commit -anm x", ops), EXIT_BLOCK),
+        ("commit -mn is a message", bash("git commit -mn", ops), EXIT_ALLOW),
+        ("message with -n, single quotes", bash("git commit -m 'skip -n here'", ops), EXIT_ALLOW),
+        ("message with -n, glued quote", bash('git commit -m"a -n b"', ops), EXIT_ALLOW),
+        ("-n in a piped command", bash("git commit -m x | grep -n y", ops), EXIT_ALLOW),
+        ("push -n is a dry run", bash("git push -n origin x", ops), EXIT_ALLOW),
+        ("force push via \\git", bash("\\git push -f", ops), EXIT_BLOCK),
+        ("force push via /usr/bin/git", bash("/usr/bin/git push --force", ops), EXIT_BLOCK),
+        ("reset via ./git", bash("./git reset --hard", ops), EXIT_BLOCK),
+        ("clean via 'git'", bash("'git' clean -fd", ops), EXIT_BLOCK),
+        ('no-verify via "git"', bash('"git" commit --no-verify', ops), EXIT_BLOCK),
+        ("commit -n via /usr/bin/git", bash("/usr/bin/git commit -n", ops), EXIT_BLOCK),
+        ("/usr/bin/git behind sudo", bash("sudo /usr/bin/git push -f", ops), EXIT_BLOCK),
+        ("path ending in git is a word", bash("ls a/git clean", scout), EXIT_ALLOW),
+        ("plain /usr/bin/git commit", bash("/usr/bin/git commit -m x", ops), EXIT_ALLOW),
         ("clean behind VAR=val", bash("FOO=1 git clean -fd", ops), EXIT_BLOCK),
         ("clean named in a message", bash("git commit -m 'git clean up docs'", ops), EXIT_ALLOW),
         ("grep for git clean", bash('grep -rn "git clean"', scout), EXIT_ALLOW),
@@ -549,12 +639,129 @@ def _forced_model_cases() -> List[Tuple[str, Optional[str], int]]:
     ]
 
 
+def _hands_on_cases() -> List[Tuple[str, Optional[str], str, str, int]]:
+    """Return (name, BOSSA_ARCHITECT value or None for unset, host, input, exit code) cases."""
+    architect = PLUGIN + ":architect"
+
+    def bash(command: str, agent_type: str = architect, agent_id: str = "") -> str:
+        return _call("Bash", agent_type, agent_id, command=command)
+
+    def edit(path: str, tool: str = "Edit", agent_type: str = architect, agent_id: str = ""):
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        return _call(tool, agent_type, agent_id, **{key: path})
+
+    def case(name, value, raw, expected, host=HOST_CLAUDE):
+        return name, value, host, raw, expected
+
+    on = HANDS_ON
+    off = None
+    blocked_path_cases = [
+        ("CLAUDE.md", "CLAUDE.md"),
+        ("nested CLAUDE.md", "/repo/pkg/CLAUDE.md"),
+        ("AGENTS.md", "/repo/AGENTS.md"),
+        ("REVIEW.md", "REVIEW.md"),
+        ("CODEOWNERS", "/repo/.github/CODEOWNERS"),
+        ("copilot instructions", "/repo/.github/copilot-instructions.md"),
+        (".claude settings", "/repo/.claude/settings.json"),
+        ("nested .claude skill", "/repo/pkg/.claude/skills/verify/SKILL.md"),
+        (".github/agents", "/repo/.github/agents/scout.agent.md"),
+        (".github/instructions", ".github/instructions/py.instructions.md"),
+        ("windows .claude path", "C:\\repo\\.claude\\settings.json"),
+        ("CLAUDE.md behind ..", "/repo/src/../CLAUDE.md"),
+        (".github/agents behind ..", "/repo/.github/x/../agents/a.md"),
+        ("./ prefix", "./CLAUDE.md"),
+        ("lower-case claude.md", "claude.md"),
+        ("upper-case CLAUDE.MD", "CLAUDE.MD"),
+        (".Claude folder", ".Claude/settings.json"),
+        ("upper-case copilot .MD", ".github/copilot-instructions.MD"),
+        ("CLAUDE.local.md", "CLAUDE.local.md"),
+        (".mcp.json", "/repo/.mcp.json"),
+        ("docs/claude.md", "/repo/docs/claude.md"),
+    ]
+    return [
+        case("on: architect npm test", on, bash("npm test"), EXIT_ALLOW),
+        case("on: architect commit", on, bash("git commit -m x"), EXIT_ALLOW),
+        case("on: architect push", on, bash("git push origin feat/x"), EXIT_ALLOW),
+        case("on: architect pipe", on, bash("git diff | head"), EXIT_ALLOW),
+        case("on: architect chain", on, bash("npm test && git status"), EXIT_ALLOW),
+        case("on: architect force push", on, bash("git push --force origin x"), EXIT_BLOCK),
+        case("on: architect reset --hard", on, bash("git reset --hard HEAD~1"), EXIT_BLOCK),
+        case("on: architect --no-verify", on, bash("git commit --no-verify -m x"), EXIT_BLOCK),
+        case("on: architect commit -n", on, bash("git commit -n -m x"), EXIT_BLOCK),
+        case("on: architect commit -nm", on, bash("git commit -nm x"), EXIT_BLOCK),
+        case("on: architect \\git force push", on, bash("\\git push -f"), EXIT_BLOCK),
+        case("on: architect path git reset", on, bash("/usr/bin/git reset --hard"), EXIT_BLOCK),
+        case("on: architect quoted git clean", on, bash("'git' clean -fd"), EXIT_BLOCK),
+        case("on: architect push -n", on, bash("git push -n origin x"), EXIT_ALLOW),
+        case("on: architect message with -n", on, bash('git commit -m "a -n"'), EXIT_ALLOW),
+        case("on: chained force push", on, bash("npm test && git push -f"), EXIT_BLOCK),
+        case("on padded upper-case: commit", " Hands-On ", bash("git commit -m x"), EXIT_ALLOW),
+        case("delegate: architect commit", "delegate", bash("git commit -m x"), EXIT_BLOCK),
+        case("empty: architect commit", "", bash("git commit -m x"), EXIT_BLOCK),
+        case("unknown: architect commit", "handson", bash("git commit -m x"), EXIT_BLOCK),
+        case("unknown: architect npm test", "yes", bash("npm test"), EXIT_BLOCK),
+        case("off: architect git status", off, bash("git status --short"), EXIT_ALLOW),
+        case("off: architect npm test", off, bash("npm test"), EXIT_BLOCK),
+        case("off: architect commit", off, bash("git commit -m x"), EXIT_BLOCK),
+        case("off: architect push", off, bash("git push origin feat/x"), EXIT_BLOCK),
+        case("off: architect pipe", off, bash("git diff | head"), EXIT_BLOCK),
+        case("off: architect chain", off, bash("npm test && git status"), EXIT_BLOCK),
+        case("off: architect force push", off, bash("git push --force origin x"), EXIT_BLOCK),
+        case("off: architect reset --hard", off, bash("git reset --hard HEAD~1"), EXIT_BLOCK),
+        case("off: architect --no-verify", off, bash("git commit --no-verify -m x"), EXIT_BLOCK),
+        case("on: architect subagent commit", on, bash("git commit", agent_id="a1"), EXIT_BLOCK),
+        case("on: architect subagent npm test", on, bash("npm test", agent_id="a1"), EXIT_ALLOW),
+        case("on: worker commit", on, bash("git commit -m x", "implementer"), EXIT_BLOCK),
+        case("on: git-ops commit", on, bash("git commit -m x", "git-ops"), EXIT_ALLOW),
+        case("on: architect omits model", on, _call("Agent", architect), EXIT_BLOCK),
+        case("off: architect Edit", off, edit("src/app.py"), EXIT_BLOCK),
+        case("off: bare architect Write", off, edit("a.py", "Write", "architect"), EXIT_BLOCK),
+        case("off: architect MultiEdit", off, edit("src/app.py", "MultiEdit"), EXIT_BLOCK),
+        case("delegate: architect NotebookEdit", "delegate", edit("a.ipynb", "NotebookEdit"),
+             EXIT_BLOCK),
+        case("unknown: architect Edit", "handson", edit("src/app.py"), EXIT_BLOCK),
+        case("off: architect Edit with no path", off, _call("Edit", architect), EXIT_BLOCK),
+        case("off: architect Edit, list path", off, _call("Edit", architect, file_path=["a"]),
+             EXIT_BLOCK),
+        case("on: architect Edit", on, edit("src/app.py"), EXIT_ALLOW),
+        case("on: architect Write absolute", on, edit("/repo/src/app.py", "Write"), EXIT_ALLOW),
+        case("on: architect MultiEdit", on, edit("src/app.py", "MultiEdit"), EXIT_ALLOW),
+        case("on: architect NotebookEdit", on, edit("n/a.ipynb", "NotebookEdit"), EXIT_ALLOW),
+        case("on: handoff note", on, edit("/repo/.bossa/feat-x.md", "Write"), EXIT_ALLOW),
+        case("on: MYCLAUDE.md", on, edit("/repo/MYCLAUDE.md"), EXIT_ALLOW),
+        case("on: claude.md.bak", on, edit("/repo/claude.md.bak"), EXIT_ALLOW),
+        case("on: .claude-plugin", on, edit("/repo/.claude-plugin/plugin.json"), EXIT_ALLOW),
+        case("on: .claudeignore", on, edit("/repo/.claudeignore"), EXIT_ALLOW),
+        case("on: .claude-like folder", on, edit("/repo/.claudex/CLAUDE.mdx"), EXIT_ALLOW),
+        case("on: .github workflow", on, edit("/repo/.github/workflows/ci.yml"), EXIT_ALLOW),
+        case("on: list path fails open", on, _call("Edit", architect, file_path=["CLAUDE.md"]),
+             EXIT_ALLOW),
+        case("on: NotebookEdit under .claude", on, edit(".claude/n.ipynb", "NotebookEdit"),
+             EXIT_BLOCK),
+        case("on: Write CLAUDE.md", on, edit("CLAUDE.md", "Write"), EXIT_BLOCK),
+        case("on: worker Edit CLAUDE.md", on, edit("CLAUDE.md", agent_type="implementer"),
+             EXIT_ALLOW),
+        case("off: worker Edit", off, edit("src/app.py", agent_type=PLUGIN + ":implementer"),
+             EXIT_ALLOW),
+        case("off: plain session Edit", off, edit("src/app.py", agent_type=""), EXIT_ALLOW),
+        case("off: architect subagent Edit", off, edit("src/app.py", agent_id="a1"), EXIT_ALLOW),
+        case("on: architect subagent Edit CLAUDE.md", on, edit("CLAUDE.md", agent_id="a1"),
+             EXIT_ALLOW),
+        case("copilot on: architect pipe", on, bash("git diff | head"), EXIT_ALLOW, HOST_COPILOT),
+        case("codex on: force push", on, bash("git push -f"), EXIT_BLOCK, HOST_CODEX),
+    ] + [
+        case("on: rule file, " + name, on, edit(path), EXIT_BLOCK)
+        for name, path in blocked_path_cases
+    ]
+
+
 def selftest() -> int:
     """Run the built-in cases and report how many pass."""
     failures = []
     saved_models = os.environ.pop(WORKER_MODELS_ENV, None)
     saved_force = os.environ.pop(FORCE_MODEL_ENV, None)
     saved_level = os.environ.pop(LEVEL_ENV, None)
+    saved_mode = os.environ.pop(ARCHITECT_MODE_ENV, None)
     cases = _selftest_cases()
     for name, raw, expected in cases:
         code, _, _ = evaluate(raw)
@@ -627,6 +834,17 @@ def selftest() -> int:
         if code != expected:
             failures.append("FAIL %s: want exit %d, got %d" % (name, expected, code))
     os.environ.pop(FORCE_MODEL_ENV, None)
+    hands_on_cases = _hands_on_cases()
+    for name, value, host, raw, expected in hands_on_cases:
+        os.environ.pop(ARCHITECT_MODE_ENV, None)
+        if value is not None:
+            os.environ[ARCHITECT_MODE_ENV] = value
+        code, _, _ = evaluate(raw, host)
+        if code != expected:
+            failures.append("FAIL %s: want exit %d, got %d" % (name, expected, code))
+    os.environ.pop(ARCHITECT_MODE_ENV, None)
+    if saved_mode is not None:
+        os.environ[ARCHITECT_MODE_ENV] = saved_mode
     if saved_force is not None:
         os.environ[FORCE_MODEL_ENV] = saved_force
     if saved_level is not None:
@@ -637,7 +855,10 @@ def selftest() -> int:
     total = sum(
         map(
             len,
-            (cases, level_cases, host_cases, relabel_cases, env_cases, model_cases, force_cases),
+            (
+                cases, level_cases, host_cases, relabel_cases, env_cases, model_cases,
+                force_cases, hands_on_cases,
+            ),
         )
     )
     print("bossa guard selftest: %d cases passed" % total)
