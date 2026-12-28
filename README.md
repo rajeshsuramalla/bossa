@@ -277,13 +277,14 @@ architect's report names the defect as still open.
 
 ## Ship mode
 
-Ship mode is off unless you turn it on. Set `BOSSA_SHIP=merge` in the shell environment or in user settings
-`env`, and the architect's ticket flow can end in a merge. `ask` or an unset variable keeps the default: the
-architect commits each task, git-ops pushes and opens a pull request only when you ask, and you merge. Without
-ship mode `git-ops` is instructed not to merge, even when asked in the session. Any other value is treated
-as `ask`, and the architect says so once. A SessionStart hook, `hooks/ship_mode.py`, tells the architect
-session that the mode is on; once every task of a ticket is committed and the ticket check has passed or
-found no command to run, the architect sends `git-ops` to ship.
+Ship mode is off unless you turn it on. Set `BOSSA_SHIP=merge` or `BOSSA_SHIP=merge-all` in the shell
+environment or in user settings `env`, and the architect's ticket flow can end in a merge. `ask` or an unset
+variable keeps the default: the architect commits each task, git-ops pushes and opens a pull request only when
+you ask, and you merge. Without ship mode `git-ops` is instructed not to merge, even when asked in the session.
+Any other value is treated as `ask`, and the architect says so once; case and surrounding spaces are
+ignored. A SessionStart hook, `hooks/ship_mode.py`, tells the architect session that the mode is on; once
+every task of a ticket is committed and the ticket check has passed or found no command to run, the architect
+sends `git-ops` to ship.
 
 A ticket with a hard-to-undo change, or with a change to what judges the work, is pushed and gets its pull
 request, but is never merged for you. The architect judges that from the specs it wrote and the changed-file
@@ -296,7 +297,8 @@ after 30 seconds, and merges only when at least one check passed and none failed
 The merge is pinned to the commit that was checked (`--match-head-commit`) and is a merge commit, or a squash
 where the repository turns merge commits off.
 
-It stops and leaves the pull request open when the repository has no checks, the pull request changes CI
+It stops and leaves the pull request open when the repository has no checks (under `merge-all` a passed ticket
+check can stand in, see below), the pull request changes CI
 configuration such as `.github/workflows/`, a check failed or was cancelled, the wait ran out, GitHub refuses
 the merge, or `gh` has no write access. It never uses `--admin`, never enables auto-merge, never passes
 `--delete-branch` to `gh pr merge`, and never logs in to `gh` or switches its account. After a merge it
@@ -309,10 +311,84 @@ the ticket worktree when that holds no modified, staged, untracked or ignored fi
 with `git branch -d` (never `-D`) and that branch's handoff note, and deletes the branch on origin when `gh`
 also shows a merged pull request from that branch; a pull request from a fork does not count. A squash-merged
 or rebase-merged branch is left and reported. A project's
-`.claude/settings.json` `env` can also set `BOSSA_SHIP`, which turns ship mode on for everyone who trusts that
-folder. That is the same trust that lets a project ship hooks, so set it in user settings or the shell to keep
-the choice personal. Ship mode is Claude Code only: the Copilot and Codex architect copies keep the ask-first
-rule, but the after-merge cleanup after a merge you report applies on those hosts too.
+`.claude/settings.json` `env` can also set `BOSSA_SHIP`, which turns ship mode on, `merge-all` included, and
+`BOSSA_ARCHITECT`, which turns hands-on mode on, for everyone who trusts that folder: whoever can change that
+file can switch either on. That is the same trust that lets a project ship hooks, so set them in user settings
+or the shell to keep the choice personal. Ship mode and hands-on mode are Claude Code only: the Copilot and
+Codex architect copies keep the ask-first rule and carry nothing of hands-on mode, but the after-merge cleanup
+after a merge you report applies on those hosts too.
+
+## Ship mode: merge-all
+
+`BOSSA_SHIP=merge-all` does everything `merge` does, and two things more.
+
+First, a ticket that changes tests is merged too. Under `merge` a change to what judges the work stops the
+merge. Under `merge-all` these no longer stop it: tests that already exist, the fixtures and snapshots they
+read, helpers the tests import, and the source of a project tool the tests exercise. The architect's report
+names each changed test, so you can read them.
+
+Second, where pull requests run no checks, or every check is skipped, the ticket check that passed on the head
+commit stands in. The architect names that commit's full hash and the commands that passed on it. `git-ops`
+merges only that commit, and goes back to the normal wait if a check registers just before the merge. A ticket
+check that found no command to run stands in for nothing. It stops instead when the last read of the checks fails
+or cannot be read as "no checks" or "all skipped", or when a commit of the pull request carries a marker that
+tells the host to skip checks, such as `[skip ci]`. Under this value its rule-file stop ignores letter case, and
+it reads a renamed file under its old path too. The tradeoff: in a repository whose pull requests run no
+checks or skip them all, a pull request is merged on the local ticket check alone, and `git-ops` does not try
+to prove that the repository has no CI.
+
+Under both `merge` and `merge-all` these stop a merge: a hard-to-undo change; a pull request that changes CI
+configuration, which `git-ops` reads from the changed paths; and a check that failed, was cancelled or is
+pending. The architect's rule also names, under both values, what picks, runs or scores the checks (package
+scripts, Makefile targets, test-runner, lint, pre-commit and CI configuration) and the rule files such as
+`CLAUDE.md`, `AGENTS.md` and `REVIEW.md`. Under `merge`, only the architect's judgement stops a rule-file
+change; `git-ops` has its own path stop for rule files under `merge-all` only. Two more groups are named only
+in the architect's `merge-all` rule, as still stopping the merge: files the runner loads through its
+configuration, such as setup files and `conftest.py`, and scripts a check command runs, directly or through a
+wrapper. A file that is both a test file and one of these still stops the merge under `merge-all`.
+
+The cost: with this value a change can edit the tests that judge it, which this plugin's own principle
+advises against. A change can switch tests off or weaken what they expect while every result stays green. Use
+it only if you read the list of changed tests in each report. Where the repository has checks, require them
+as status checks on the default branch: GitHub then enforces them whatever the prompts say, and it also
+closes the gap of a check that registers in the seconds between the last read and the merge.
+
+What code enforces: the hook that reads the value (case and spaces ignored; an unknown value is announced as
+`ask`), `--match-head-commit` on the merge, and GitHub's own branch protection. Everything else is text in the
+architect and `git-ops` prompts, kept by the model: sorting a changed file into the group that stops a merge,
+the stop on rule files and CI configuration, the wait for the checks, and the claim that the named commands
+ran and passed on the named commit, which `git-ops` takes on the architect's word.
+
+## Hands-on mode
+
+`BOSSA_ARCHITECT=hands-on` is off by default. Unset, empty or `delegate` keeps the architect as described
+above: it plans and sends every git command, check run and edit to a worker. Set it in the shell environment or
+in user settings `env`; the value ignores case and surrounding spaces, and an unknown value is announced as
+`delegate`. It is read when a session starts, so it takes effect in a new session.
+
+With it on, the architect may do three things itself. It runs git: the branch, staging named paths, the
+commit, the push and the pull request, under the same rules as `git-ops` (never the default branch, never a
+secret, stage only named paths). It runs the project's named test, build and lint commands, not one that
+deploys, publishes or installs from a URL. It makes a Light edit itself: mechanical, one file, checkable at a
+glance, shown with its acceptance command and result.
+
+What stays the same: Standard and Heavy tasks go to workers and keep their reviews; the architect never edits
+rule files (`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `REVIEW.md`, `CODEOWNERS`, `.mcp.json`,
+`.github/copilot-instructions.md` and anything under `.claude/`, `.github/agents/` or `.github/instructions/`);
+it never merges a pull request itself, since merging stays with `git-ops` under ship mode or with you; the
+handoff note and landing a worktree stay with `git-ops`; and the block on destructive git (force pushes,
+`reset --hard`, `clean`, `--no-verify`, `commit -n`) holds for every caller.
+
+What code enforces: the guard reads the variable. With it off, the guard blocks the architect's edit tools.
+With it on, the guard lets the architect's Bash through after the destructive-git check, and blocks the edit
+tools on rule files, matched by name in any letter case, symlinks not followed. Everything else is a prompt
+rule, kept by the model: the Light-size limit, the checks it may run, no merge by the architect, and no edit of
+rule files through Bash, which the guard does not read, so Bash can still write any file. The guard also does
+not match `gh pr merge`.
+
+Not measured: no eval run compares hands-on mode on and off. The change trades review and delegation for
+fewer worker calls, and bossa's own rules ask for a measurement before such a change. Compare cost and review
+scores yourself, for example with `/bossa:stats` over sessions with and without it.
 
 ## Handoff note
 
@@ -725,7 +801,7 @@ unreadable input fails open.
   implementer, hard-implementer, code-reviewer, security-reviewer or git-ops are covered; other agents and
   agentless sessions are not.
 - The architect as main session: one plain command that starts with `git status`, `git diff`, `git log`, `git
-  show`, `git blame`, `ls` or `pwd`. No chaining, pipes, redirection or substitution.
+  show`, `git blame`, `ls` or `pwd`. No chaining, pipes, redirection or substitution. Hands-on mode lifts this.
 - The architect as main session: every Agent call must name a `model` and an `effort` that `BOSSA_LEVEL` allows
   (case and surrounding spaces ignored): `standard` is haiku and sonnet up to `high`, `high` adds opus and
   `xhigh`, `max` adds `max` effort. A missing, empty or other model, including a full model id, is blocked,
@@ -985,6 +1061,12 @@ statusline 61, ship_mode 13, worker_style 11, stats 149, compare 134, codex_revi
 `check_hosts` confirms the host copies match their sources after the rule was added. The `verify` skill of
 this repository lists all nine, `evalset.py` included, and so does CI, since it runs every `hooks/*.py
 --selftest`. None of these ran on Windows, macOS or a Python older than 3.11.
+
+0.15.0 adds `BOSSA_SHIP=merge-all` and hands-on mode (see `## Ship mode` and `## Hands-on mode`), and changes
+`agents/architect.md`, `agents/git-ops.md` and the guard. On Linux with Python 3.12 only, the nine selftests
+pass: check_hosts 109, architect_guard 244, statusline 61, ship_mode 36, worker_style 11, stats 149, compare
+134, codex_review 298 and evalset 168; `check_hosts` confirms the host copies match their sources after the
+`git-ops` and rule edits. None of these ran on Windows, macOS or a Python older than 3.11.
 
 - One headless probe of the stop capability, the only one: an architect session loaded from this checkout, Claude
   Code 2.1.352, on Haiku, $0.0058. Its start-up record listed `TaskStop` among its tools. The architect, told

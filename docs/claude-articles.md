@@ -96,7 +96,7 @@ Shipped in 0.8.0:
 
 - A denied command is not retried, rephrased or handed to another worker (article 2: a blocked action must not be carried out by another agent).
 - Ticket check before every push; three failed runs go to the user (article 3: cheap checks first, three rounds and then a person).
-- A change cannot edit what judges it; REVIEW.md is read from the default branch (articles 3 and 4).
+- A change cannot edit what judges it; REVIEW.md is read from the default branch (articles 3 and 4). Since 0.15.0 the opt-in `BOSSA_SHIP=merge-all` is the exception: a ticket that changes existing tests is merged too, with each changed test named in the report, while what picks, runs or scores the checks and the rule files still stop the merge.
 - A hard-to-undo change stops for the user (article 5).
 - `Bossa-Verified` commit trailer and its summary in `/bossa:stats` (article 3: stamp each commit with how it was verified).
 - Task worktrees for tasks that overlap (article 2: an own branch per agent; article 4: the watch needs its own checkout).
@@ -118,7 +118,7 @@ Shipped in 0.9.0:
 
 Measure first. The articles argue against the current design here, and bossa's eval set is small:
 
-- Mandatory delegation (article 1).
+- Mandatory delegation (article 1). Since 0.15.0 an opt-in hands-on mode, `BOSSA_ARCHITECT=hands-on`, lets the architect run git, the project's named checks and Light edits itself; it is not measured.
 - Review after every task instead of one check of the finished ticket (article 1).
 - Fixed worker roles instead of one agent with skills (article 1).
 - A second reviewer in the Critique workflow (article 3: tune the one reviewer instead).
