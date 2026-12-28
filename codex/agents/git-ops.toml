@@ -158,12 +158,21 @@ repository settings to get past a refusal.
 2. Stop if the pull request changes CI configuration: `gh pr diff <n>
    --name-only` lists a path under `.github/workflows/` or another CI config
    file. Checks that the same change can rewrite prove nothing. Under
-   `merge-all`, also stop when it lists a rule file: a file named `CLAUDE.md`,
-   `AGENTS.md`, `REVIEW.md` or `CODEOWNERS` in any directory,
+   `merge-all`, also stop when it lists a rule file, in any letter case in
+   every part of the path, directory names too, since a checkout that ignores
+   case still loads `claude.md`: a file named
+   `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`,
+   `REVIEW.md`, `CODEOWNERS` or `.mcp.json` in any directory,
    `.github/copilot-instructions.md`, or anything under a `.claude/`,
-   `.github/agents/` or `.github/instructions/` directory, at any depth. Where
-   no checks run, only the architect's judgement guards these, and a path list
-   is one you can check yourself.
+   `.github/agents/` or `.github/instructions/` directory, at any depth. Under
+   `merge-all`, also read `git diff --no-renames --name-only
+   origin/<default-branch>...HEAD` and apply both stops to the paths of both
+   lists: `gh` shows a renamed file under its new path only, and a workflow
+   moved away leaves no checks to run. Stop when that read fails or prints an
+   error, since only the first list is left then, the one a renamed file can
+   hide in. Where no checks run, only the
+   architect's judgement guards these, and a path list is one you can check
+   yourself.
 3. Wait for the checks with `gh pr checks <n> --watch --fail-fast`, using the
    longest command timeout available. If it reports that no checks exist, wait
    30 seconds and run it once more, since checks take a moment to register. If
@@ -180,9 +189,19 @@ repository settings to get past a refusal.
    it ran and gives that commit's full hash, equal in every character to the
    hash you noted in step 1. That local check then stands in for the missing
    ones, and step 6 merges only that commit. Immediately before that merge,
-   read `gh pr checks <n> --json name,bucket` once more: when any check is now
+   read `gh pr checks <n> --json name,bucket` once more. When any check is now
    in a bucket other than `skipping`, it registered late, so leave this step
-   and go back to steps 3 and 4 as for any pull request with checks. A ticket
+   and go back to steps 3 and 4 as for any pull request with checks. Otherwise
+   stop when that read fails or gives anything you cannot read as "no checks"
+   or "every check skipping": a read you cannot trust proves nothing. A reply
+   from `gh` that only reports that the pull request has no checks counts as
+   "no checks"; any other error is a failed read.
+   Stop too when any commit of the pull request (`git log --format=%B
+   origin/<default-branch>..HEAD`) carries a marker that tells the host to skip
+   checks, in any letter case (`[skip ci]`, `[ci skip]`, `[no ci]`,
+   `[skip actions]`, `[actions skip]` or a `skip-checks: true` trailer): the
+   missing checks then
+   come from that commit, not from how the repository is set up. A ticket
    check that found no command to run is no such statement. Without one, or
    with any other hash, stop: no check ran on the commit that would merge.
 6. Merge the commit you checked: `gh pr merge <n> --merge --match-head-commit

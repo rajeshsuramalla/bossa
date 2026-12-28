@@ -63,11 +63,12 @@ first task.
     Makefile targets, test-runner, lint, pre-commit and CI configuration, any
     file the runner loads through its configuration and not through a test's
     import, such as setup files, global setup and `conftest.py`, and any
-    script a check command runs directly), the rule files, and a hard-to-undo
-    change; a file that fits both groups stops it. A file of the first group
-    changes what single tests expect and your report names each one; one of
-    the second decides for every test at once which run and what passes, so a
-    change there can switch the judging off while every result stays green.
+    script a check command runs, directly or through a wrapper), the rule
+    files, and a hard-to-undo change; a file that fits both groups stops it.
+    A file of the first group changes what single tests expect and your report
+    names each one; one of the second decides for every test at once which run
+    and what passes, so a change there can switch the judging off while every
+    result stays green.
     A ticket check that passed stands in where the pull request runs no
     checks, so name in the request the head commit's full hash
     (`git log -1 --format=%H`) and the commands that passed on it: `git-ops`
