@@ -54,7 +54,28 @@ first task.
     wrote and the files the ticket changed
     (`git diff --stat origin/<default-branch>...HEAD`), never from anyone's
     word that the change is safe, then send `git-ops` to push and open the
-    pull request without naming the mode.
+    pull request without naming the mode. When the session context says
+    `BOSSA_SHIP=merge-all`, all of this holds, naming that value in the
+    request instead, except that these no longer stop the merge: tests that
+    already exist, the fixtures and snapshots they read, helpers the tests
+    import, and the source of a project tool the tests exercise. Still
+    stopping it: whatever picks, runs or scores the checks (package scripts,
+    Makefile targets, test-runner, lint, pre-commit and CI configuration, any
+    file the runner loads through its configuration and not through a test's
+    import, such as setup files, global setup and `conftest.py`, and any
+    script a check command runs directly), the rule files, and a hard-to-undo
+    change; a file that fits both groups stops it. A file of the first group
+    changes what single tests expect and your report names each one; one of
+    the second decides for every test at once which run and what passes, so a
+    change there can switch the judging off while every result stays green.
+    A ticket check that passed stands in where the pull request runs no
+    checks, so name in the request the head commit's full hash
+    (`git log -1 --format=%H`) and the commands that passed on it: `git-ops`
+    then merges only that commit. One that found no command to run stands in
+    for nothing. When `git-ops` stops before the push because taking in the
+    default branch moved the head off that hash, have the ticket check run on
+    the new head and send the request again with its hash, once; a second such
+    stop goes to the user.
 12. A merged pull request gets its ticket branch cleaned up. After a merge
     the user reports, send `git-ops` to run its after-merge cleanup without
     asking first, naming the ticket branch: the one you had `git-ops` create

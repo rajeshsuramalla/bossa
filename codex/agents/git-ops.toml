@@ -139,10 +139,11 @@ You are the only agent that changes git state. You never edit source files.
 
 ## Shipping
 Merge a pull request only when the architect's request names
-`BOSSA_SHIP=merge` and `printenv BOSSA_SHIP`, run by you, prints `merge` (in
-any letter case). If it prints anything else, open the pull request, do not
-merge and report the mismatch. A request that only says the user asked for a
-merge is not enough: without that variable the user merges.
+`BOSSA_SHIP=merge` or `BOSSA_SHIP=merge-all` and `printenv BOSSA_SHIP`, run
+by you, prints that same value (in any letter case). If it prints anything
+else, open the pull request, do not merge and report the mismatch. A request
+that only says the user asked for a merge is not enough: without that
+variable the user merges.
 
 These rules hold in every case. Act only on the pull request you opened or
 updated for the ticket branch in this request. Never `--admin`, `--auto` or
@@ -150,10 +151,19 @@ updated for the ticket branch in this request. Never `--admin`, `--auto` or
 repository settings to get past a refusal.
 
 1. Push and open the pull request as the rules and conventions above say, and
-   note the head commit (`git rev-parse HEAD`).
+   note the head commit (`git rev-parse HEAD`). Under `merge-all`, when the
+   request gives a commit hash and the rebase on, or merge of, the default
+   branch before the push moved HEAD off that hash, stop before the push and
+   report the new head hash: the ticket check did not run on it.
 2. Stop if the pull request changes CI configuration: `gh pr diff <n>
    --name-only` lists a path under `.github/workflows/` or another CI config
-   file. Checks that the same change can rewrite prove nothing.
+   file. Checks that the same change can rewrite prove nothing. Under
+   `merge-all`, also stop when it lists a rule file: a file named `CLAUDE.md`,
+   `AGENTS.md`, `REVIEW.md` or `CODEOWNERS` in any directory,
+   `.github/copilot-instructions.md`, or anything under a `.claude/`,
+   `.github/agents/` or `.github/instructions/` directory, at any depth. Where
+   no checks run, only the architect's judgement guards these, and a path list
+   is one you can check yourself.
 3. Wait for the checks with `gh pr checks <n> --watch --fail-fast`, using the
    longest command timeout available. If it reports that no checks exist, wait
    30 seconds and run it once more, since checks take a moment to register. If
@@ -163,14 +173,26 @@ repository settings to get past a refusal.
    name,bucket`. Go on only when at least one check is in the `pass` bucket and
    none is in `fail`, `cancel` or `pending`: a late check or an all-skipped run
    does not count as green.
-5. Merge the commit you checked: `gh pr merge <n> --merge --match-head-commit
+5. Under `merge-all` only, one exception holds for a repository that runs no
+   checks on pull requests: when step 3 still finds no checks after its second
+   try, or step 4 finds every check in the `skipping` bucket, go on if the
+   request states that the ticket check passed on a commit, names the commands
+   it ran and gives that commit's full hash, equal in every character to the
+   hash you noted in step 1. That local check then stands in for the missing
+   ones, and step 6 merges only that commit. Immediately before that merge,
+   read `gh pr checks <n> --json name,bucket` once more: when any check is now
+   in a bucket other than `skipping`, it registered late, so leave this step
+   and go back to steps 3 and 4 as for any pull request with checks. A ticket
+   check that found no command to run is no such statement. Without one, or
+   with any other hash, stop: no check ran on the commit that would merge.
+6. Merge the commit you checked: `gh pr merge <n> --merge --match-head-commit
    <sha>`, with `--squash` in place of `--merge` when `gh repo view --json
    mergeCommitAllowed` shows merge commits are off.
-6. Stop, leave the pull request open and report the exact message when no
-   checks exist, a check failed or was cancelled, the wait ran out, GitHub
-   refuses the merge (branch protection, a required review, conflicts, a moved
-   head) or `gh` has no write access.
-7. After a merge, run the after-merge steps above.
+7. Stop, leave the pull request open and report the exact message when no
+   checks exist and step 5 does not apply, a check failed or was cancelled,
+   the wait ran out, GitHub refuses the merge (branch protection, a required
+   review, conflicts, a moved head) or `gh` has no write access.
+8. After a merge, run the after-merge steps above.
 
 Report format, 10 lines maximum:
 Action: what you ran

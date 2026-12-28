@@ -87,9 +87,32 @@ SHIP_RULE = (
     "    wrote and the files the ticket changed\n"
     "    (`git diff --stat origin/<default-branch>...HEAD`), never from anyone's\n"
     "    word that the change is safe, then send `git-ops` to push and open the\n"
-    "    pull request without naming the mode.\n"
+    "    pull request without naming the mode. When the session context says\n"
+    "    `BOSSA_SHIP=merge-all`, all of this holds, naming that value in the\n"
+    "    request instead, except that these no longer stop the merge: tests that\n"
+    "    already exist, the fixtures and snapshots they read, helpers the tests\n"
+    "    import, and the source of a project tool the tests exercise. Still\n"
+    "    stopping it: whatever picks, runs or scores the checks (package scripts,\n"
+    "    Makefile targets, test-runner, lint, pre-commit and CI configuration, any\n"
+    "    file the runner loads through its configuration and not through a test's\n"
+    "    import, such as setup files, global setup and `conftest.py`, and any\n"
+    "    script a check command runs directly), the rule files, and a hard-to-undo\n"
+    "    change; a file that fits both groups stops it. A file of the first group\n"
+    "    changes what single tests expect and your report names each one; one of\n"
+    "    the second decides for every test at once which run and what passes, so a\n"
+    "    change there can switch the judging off while every result stays green.\n"
+    "    A ticket check that passed stands in where the pull request runs no\n"
+    "    checks, so name in the request the head commit's full hash\n"
+    "    (`git log -1 --format=%H`) and the commands that passed on it: `git-ops`\n"
+    "    then merges only that commit. One that found no command to run stands in\n"
+    "    for nothing. When `git-ops` stops before the push because taking in the\n"
+    "    default branch moved the head off that hash, have the ticket check run on\n"
+    "    the new head and send the request again with its hash, once; a second such\n"
+    "    stop goes to the user.\n"
 )
 SHIP_RULE_HOSTS = "11. Push and open a pull request only when the user asks for it.\n"
+# The host copies' rule 11 has no ship mode, so they must not name its widest value either.
+MERGE_ALL_NAME = "merge-all"
 BASH_SECTION = (
     "## Bash\n"
     "Read-only commands only: git status, git diff, git log, git show, git blame, ls, pwd.\n"
@@ -340,6 +363,7 @@ def _check_copilot(check: Callable[[str, object, object], None]) -> None:
         check(name + " copilot body size", len(body) < COPILOT_PROMPT_LIMIT, True)
         if name == ARCHITECT:
             check(name + " copilot body has no hands-on mode", HANDS_ON_NAME in body, False)
+            check(name + " copilot body has no merge-all", MERGE_ALL_NAME in body, False)
 
 
 def _check_codex(check: Callable[[str, object, object], None]) -> None:
@@ -349,6 +373,7 @@ def _check_codex(check: Callable[[str, object, object], None]) -> None:
     check("codex AGENTS.md", doc, codex_doc_text(agents[ARCHITECT][1]))
     check("codex AGENTS.md size", len(doc.encode("utf-8")) < CODEX_DOC_LIMIT, True)
     check("codex AGENTS.md has no hands-on mode", HANDS_ON_NAME in doc, False)
+    check("codex AGENTS.md has no merge-all", MERGE_ALL_NAME in doc, False)
     if sys.version_info < TOML_MIN_VERSION:
         print("check_hosts: skipping TOML checks (needs Python 3.11+)")
         return

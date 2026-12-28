@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """SessionStart hook for the bossa plugin: tell the architect that ship or hands-on mode is on.
 
-With BOSSA_SHIP=merge in the environment, injects the opt-in as additionalContext into the
-architect's main session only; workers and subagents get nothing. Unset, empty or "ask"
+With BOSSA_SHIP=merge or merge-all in the environment, injects the opt-in as additionalContext
+into the architect's main session only; workers and subagents get nothing. Unset, empty or "ask"
 injects nothing. Unreadable input fails closed: nothing is injected.
 BOSSA_ARCHITECT=hands-on is announced the same way; unset, empty or "delegate" injects nothing.
 """
@@ -19,15 +19,21 @@ ARCHITECT = ("architect", PLUGIN + ":architect")
 SHIP_VARIABLE = "BOSSA_SHIP"
 ASK_VALUE = "ask"
 MERGE_VALUE = "merge"
+MERGE_ALL_VALUE = "merge-all"
 HOOK_EVENT = "SessionStart"
 
 MERGE_CONTEXT = (
     "BOSSA_SHIP=merge is set: the user has opted in to shipping without being asked. "
     "Rule 11's exception applies to every ticket in this session."
 )
+MERGE_ALL_CONTEXT = (
+    "BOSSA_SHIP=merge-all is set: the user has opted in to shipping without being asked, "
+    "also for tickets that change existing tests, and to the ticket check standing in where "
+    "pull requests run no checks. Rule 11's exception applies to every ticket in this session."
+)
 INVALID_CONTEXT = (
-    "BOSSA_SHIP is set to a value bossa does not know. Valid values are ask and merge. "
-    "Treat it as ask and tell the user once."
+    "BOSSA_SHIP is set to a value bossa does not know. Valid values are ask, merge and "
+    "merge-all. Treat it as ask and tell the user once."
 )
 ARCHITECT_VARIABLE = "BOSSA_ARCHITECT"
 DELEGATE_VALUE = "delegate"
@@ -40,12 +46,15 @@ INVALID_ARCHITECT_CONTEXT = (
     "BOSSA_ARCHITECT is set to a value bossa does not know. Valid values are delegate and "
     "hands-on. Treat it as delegate and tell the user once."
 )
-# variable -> (value that means off, value that means on, context when on, context when unknown)
+# variable -> (value that means off, context per value that means on, context when unknown)
 MODES = (
-    (SHIP_VARIABLE, ASK_VALUE, MERGE_VALUE, MERGE_CONTEXT, INVALID_CONTEXT),
     (
-        ARCHITECT_VARIABLE, DELEGATE_VALUE, HANDS_ON_VALUE,
-        HANDS_ON_CONTEXT, INVALID_ARCHITECT_CONTEXT,
+        SHIP_VARIABLE, ASK_VALUE,
+        {MERGE_VALUE: MERGE_CONTEXT, MERGE_ALL_VALUE: MERGE_ALL_CONTEXT}, INVALID_CONTEXT,
+    ),
+    (
+        ARCHITECT_VARIABLE, DELEGATE_VALUE,
+        {HANDS_ON_VALUE: HANDS_ON_CONTEXT}, INVALID_ARCHITECT_CONTEXT,
     ),
 )
 
@@ -68,10 +77,10 @@ def evaluate(raw: str, environ: Optional[dict] = None) -> Optional[str]:
     if not isinstance(payload, dict) or not is_architect_session(payload):
         return None
     contexts = []
-    for variable, off_value, on_value, on_context, invalid_context in MODES:
+    for variable, off_value, on_contexts, invalid_context in MODES:
         mode = env.get(variable, "").strip().lower()
         if mode not in ("", off_value):
-            contexts.append(on_context if mode == on_value else invalid_context)
+            contexts.append(on_contexts.get(mode, invalid_context))
     if not contexts:
         return None
     return json.dumps(
@@ -91,6 +100,7 @@ def _selftest_cases() -> List[tuple]:
     merge = {SHIP_VARIABLE: MERGE_VALUE}
     hands_on = {ARCHITECT_VARIABLE: HANDS_ON_VALUE}
     both = {**merge, **hands_on}
+    merge_all = {SHIP_VARIABLE: MERGE_ALL_VALUE}
     secret = "rm-rf-secret"
     return [
         ("merge, bare architect", architect, merge, MERGE_CONTEXT),
@@ -149,6 +159,41 @@ def _selftest_cases() -> List[tuple]:
             None,
         ),
         ("hands-on, bad JSON", "not json", hands_on, None),
+        ("merge-all, bare architect", architect, merge_all, MERGE_ALL_CONTEXT),
+        ("merge-all, scoped architect", scoped, merge_all, MERGE_ALL_CONTEXT),
+        (
+            "merge-all, padded and upper-cased",
+            scoped,
+            {SHIP_VARIABLE: " Merge-All "},
+            MERGE_ALL_CONTEXT,
+        ),
+        ("merge-all near miss", scoped, {SHIP_VARIABLE: "merge_all"}, INVALID_CONTEXT),
+        ("merge-all prefix", scoped, {SHIP_VARIABLE: "merge-al"}, INVALID_CONTEXT),
+        ("merge-all, worker", start % '"bossa:implementer"', merge_all, None),
+        (
+            "merge-all, subagent id set",
+            '{"agent_type": "bossa:architect", "agent_id": "a1b2"}',
+            merge_all,
+            None,
+        ),
+        (
+            "merge-all and hands-on",
+            scoped,
+            {**merge_all, **hands_on},
+            MERGE_ALL_CONTEXT + "\n" + HANDS_ON_CONTEXT,
+        ),
+        (
+            "merge-all, architect delegate",
+            scoped,
+            {**merge_all, ARCHITECT_VARIABLE: DELEGATE_VALUE},
+            MERGE_ALL_CONTEXT,
+        ),
+        (
+            "merge-all, architect unknown value",
+            scoped,
+            {**merge_all, ARCHITECT_VARIABLE: secret},
+            MERGE_ALL_CONTEXT + "\n" + INVALID_ARCHITECT_CONTEXT,
+        ),
     ]
 
 
