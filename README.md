@@ -307,7 +307,8 @@ checkout, it switches to the default branch and fast-forwards with `git merge --
 origin/<default-branch>` from the ref it already fetched, and it leaves any other checkout alone; it never
 switches inside a worktree. It stops when the default branch name has an unexpected character. It then checks
 with git that the branch is merged into `origin/<default-branch>` before it removes anything. Then it removes
-the ticket worktree when that holds no modified, staged, untracked or ignored files, deletes the local branch
+the ticket worktree when that holds no modified, staged or untracked files (git-ignored files such as installs
+and build output go with it, and the report gives their count and the first few paths), deletes the local branch
 with `git branch -d` (never `-D`) and that branch's handoff note, and deletes the branch on origin when `gh`
 also shows a merged pull request from that branch; a pull request from a fork does not count. A squash-merged
 or rebase-merged branch is left and reported. A project's
@@ -1136,7 +1137,10 @@ paths, trust boundaries, and any branch or commit conventions that differ from t
 - The after-merge cleanup is a set of instructions in the `git-ops` prompt: "never `-D`" and the merged checks
   are prompt rules, and the guard leaves `git branch -d`, `git branch -D`, `git worktree remove` and `git push
   origin --delete` open to `git-ops`. The cleanup cannot tell a long-lived branch that was merged from a
-  ticket branch, so protect such branches on the server.
+  ticket branch, so protect such branches on the server. A git-ignored file that exists only in the merged
+  ticket's worktree (a secret file or data put there by hand, or a nested clone inside an ignored folder,
+  whose unpushed commits `status --short` does not show) is deleted with it; the report gives the count of
+  ignored paths and the first few.
 - Stopping a worker is a rule in the architect's prompt, kept by the model. The guard does not look at
   `TaskStop`, and the tool takes any task id of the session, so "only a worker it started" is not enforced. A
   stopped worker can leave half-done edits; whether one can be resumed was not tested, and neither was whether

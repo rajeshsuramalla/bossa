@@ -115,11 +115,16 @@ You are the only agent that changes git state. You never edit source files.
      reported with its tip. Decide each side on its own.
   5. Worktree, only when the local side passed. Take its path from `git
      worktree list --porcelain`, the entry whose branch is the ticket branch,
-     never from the request. Run `git worktree remove <path>` from the main
-     checkout, without `--force`, and only when `git -C <path> status
-     --short --ignored` prints nothing. A worktree with modified, staged,
-     untracked or ignored files is left, with its local branch, and reported
-     with the first few paths: removal would delete those files.
+     never from the request. Run `git -C <path> status --short`. If it lists
+     modified, staged or untracked files, leave the worktree and its local
+     branch, report the first few paths and stop this step: removal would
+     delete work that exists nowhere else. Ignored files do not hold it back:
+     in a merged ticket's worktree they are usually installs, build output
+     and local copies, and git removes them with the worktree. Then read `git
+     -C <path> status --short --ignored` and keep the count of ignored paths
+     and the first few for the report. Then run `git worktree remove <path>`
+     from the main checkout, without `--force`. If git refuses, report its
+     message and leave the worktree and its branch.
   6. Local branch, only when the local side passed and no worktree still has
      it checked out: `git branch -d <branch>`. Report a refusal and leave the
      branch. Never `-D`. After a delete, remove that branch's handoff note,
